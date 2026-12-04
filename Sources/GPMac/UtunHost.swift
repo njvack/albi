@@ -16,7 +16,10 @@
     /// (reconnecting, waiting for the network, re-authenticating, stopped,
     /// needing a login), so while the tunnel is down traffic goes out the
     /// physical network instead of into a utun nobody is reading. This fails
-    /// open on purpose: a full tunnel sends traffic in the clear while it's down.
+    /// open on purpose: a full tunnel sends new traffic in the clear while it's
+    /// down. Connections already open through the tunnel keep their tunnel
+    /// source address, and a route scoped to the utun keeps them in it, so
+    /// they wait for the reconnect rather than leak or break.
     public final class UtunHost: TunnelHost, @unchecked Sendable {
         public typealias Hooks = HostHooks
 

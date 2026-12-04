@@ -54,6 +54,24 @@ import Testing
             }
         }
 
+        @Test func scopedRouteCarriesInterfaceIndex() throws {
+            let r = RouteSpec(destination: "0.0.0.0", prefixLength: 0, interface: "lo0")
+            let m = try RoutingSocket.message(RoutingSocket.rtmAdd, r, scoped: true)
+            let h = m.withUnsafeBytes { $0.loadUnaligned(as: rt_msghdr.self) }
+            #expect(h.rtm_flags & 0x100_0000 != 0)  // RTF_IFSCOPE
+            #expect(UInt32(h.rtm_index) == if_nametoindex("lo0"))
+            #expect(h.rtm_addrs == 0x7)
+            let plain = try RoutingSocket.message(RoutingSocket.rtmAdd, r)
+            let p = plain.withUnsafeBytes { $0.loadUnaligned(as: rt_msghdr.self) }
+            #expect(p.rtm_flags & 0x100_0000 == 0)
+            #expect(p.rtm_index == 0)
+            #expect(throws: SystemError.self) {
+                try RoutingSocket.message(
+                    RoutingSocket.rtmAdd, RouteSpec(destination: "0.0.0.0", prefixLength: 0, interface: "nope0"),
+                    scoped: true)
+            }
+        }
+
         @Test func sweepWithoutJournalIsNoop() {
             let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(
                 "albi-no-journal-\(UUID()).json")

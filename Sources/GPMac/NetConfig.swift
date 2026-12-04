@@ -32,6 +32,11 @@
     ///
     /// - Routes into the tunnel go on the utun, so the kernel purges them when
     ///   the utun goes away, however the process ends.
+    /// - A default route scoped to the utun (`route add -ifscope`) holds
+    ///   traffic from the tunnel's own addresses. The kernel uses it only for
+    ///   packets whose source is on the utun, so connections opened through
+    ///   the tunnel stay in it while the other routes are out (see `teardown`)
+    ///   and new connections go out the physical network.
     /// - DNS is published as temporary dynamic-store keys, which configd drops
     ///   when this process's store session ends.
     /// - Excluded routes go via the physical router and would outlive the
@@ -67,6 +72,8 @@
         /// Routes we wanted that something else had already put in. Not ours:
         /// never deleted, and logged once.
         private var skipped: Set<RouteSpec> = []
+        /// Default routes scoped to the utun, for traffic from its addresses.
+        private var sourceRoutes: Set<RouteSpec> = []
         private var dnsKeys: [String] = []
 
         public init(journal: URL = NetConfig.defaultJournal, log: @escaping @Sendable (String) -> Void) {
@@ -129,7 +136,33 @@
                     foreign(r)
                 }
             }
+            try holdTunnelSources(settings, interface: interface)
             try publishDNS(settings, interface: interface, mode: dnsMode)
+        }
+
+        /// A default route scoped to the utun for each address family the
+        /// tunnel has an address in. The kernel looks up scoped routes for a
+        /// packet whose source address belongs to the utun, so connections
+        /// made through the tunnel keep going into it (and wait there) while
+        /// the tunnel is down and the unscoped routes are out.
+        private func holdTunnelSources(_ settings: TunnelSettings, interface: String) throws {
+            var want = Set<RouteSpec>()
+            if settings.ipv4Address != nil {
+                want.insert(RouteSpec(destination: "0.0.0.0", prefixLength: 0, interface: interface))
+            }
+            if settings.ipv6Address != nil {
+                want.insert(RouteSpec(destination: "::", prefixLength: 0, interface: interface))
+            }
+            for r in sourceRoutes.subtracting(want) {
+                _ = try? RoutingSocket.delete(r, scoped: true)
+                sourceRoutes.remove(r)
+            }
+            for r in want.subtracting(sourceRoutes) {
+                // Already there means a run of ours put it on this utun; it
+                // goes when the utun does either way.
+                try RoutingSocket.add(r, scoped: true)
+                sourceRoutes.insert(r)
+            }
         }
 
         /// Re-points excluded routes at a new router after a network change.
@@ -254,9 +287,15 @@
 
         /// Removes everything this object added. The utun's own routes would go
         /// with the interface anyway; they're removed here too so a clean stop
-        /// doesn't depend on that.
-        public func teardown() {
+        /// doesn't depend on that. `keepingSources` leaves the scoped routes
+        /// that hold the tunnel's own traffic in the utun, for while the tunnel
+        /// is down; they go with the utun when it closes.
+        public func teardown(keepingSources: Bool = false) {
             removeDNS()
+            if !keepingSources {
+                for r in sourceRoutes { _ = try? RoutingSocket.delete(r, scoped: true) }
+                sourceRoutes = []
+            }
             for r in tunnelRoutes { _ = try? RoutingSocket.delete(r) }
             tunnelRoutes = []
             for r in excluded {
@@ -322,6 +361,7 @@
         static let rtfGateway: Int32 = 0x2
         static let rtfHost: Int32 = 0x4
         static let rtfStatic: Int32 = 0x800
+        static let rtfIfscope: Int32 = 0x100_0000
         static let rtaDst: Int32 = 0x1
         static let rtaGateway: Int32 = 0x2
         static let rtaNetmask: Int32 = 0x4
@@ -333,9 +373,9 @@
         /// destination and mask: it isn't ours, so the caller must not delete
         /// it later.
         @discardableResult
-        public static func add(_ r: RouteSpec) throws -> Bool {
+        public static func add(_ r: RouteSpec, scoped: Bool = false) throws -> Bool {
             do {
-                try send(rtmAdd, r)
+                try send(rtmAdd, r, scoped: scoped)
                 return true
             } catch let e as SystemError where e.code == EEXIST {
                 return false
@@ -344,17 +384,17 @@
 
         /// Deletes `r`. Returns false if it wasn't there.
         @discardableResult
-        public static func delete(_ r: RouteSpec) throws -> Bool {
+        public static func delete(_ r: RouteSpec, scoped: Bool = false) throws -> Bool {
             do {
-                try send(rtmDelete, r)
+                try send(rtmDelete, r, scoped: scoped)
                 return true
             } catch let e as SystemError where e.code == ESRCH {
                 return false
             }
         }
 
-        static func send(_ type: UInt8, _ r: RouteSpec) throws {
-            let msg = try message(type, r)
+        static func send(_ type: UInt8, _ r: RouteSpec, scoped: Bool = false) throws {
+            let msg = try message(type, r, scoped: scoped)
             let s = socket(PF_ROUTE, SOCK_RAW, 0)
             guard s >= 0 else { throw SystemError("socket(PF_ROUTE)") }
             defer { close(s) }
@@ -365,7 +405,9 @@
             }
         }
 
-        static func message(_ type: UInt8, _ r: RouteSpec) throws -> [UInt8] {
+        /// `scoped`: the route applies only to traffic scoped to `r.interface`
+        /// (route's -ifscope).
+        static func message(_ type: UInt8, _ r: RouteSpec, scoped: Bool = false) throws -> [UInt8] {
             let v6 = r.isIPv6
             let full = v6 ? 128 : 32
             guard let dst = sockaddrBytes(r.destination) else {
@@ -392,6 +434,14 @@
                 body += pad(netmask(r.prefixLength, v6: v6))
             }
 
+            var index: UInt16 = 0
+            if scoped {
+                let i = r.interface.map { if_nametoindex($0) } ?? 0
+                guard i != 0 else { throw SystemError("scoped route \(r) has no interface", ENXIO) }
+                index = UInt16(i)
+                flags |= rtfIfscope
+            }
+
             var hdr = rt_msghdr()
             let total = MemoryLayout<rt_msghdr>.size + body.count
             hdr.rtm_msglen = UInt16(total)
@@ -399,6 +449,7 @@
             hdr.rtm_type = type
             hdr.rtm_flags = flags
             hdr.rtm_addrs = addrs
+            hdr.rtm_index = index
             hdr.rtm_seq = lock.withLock {
                 seq += 1
                 return seq

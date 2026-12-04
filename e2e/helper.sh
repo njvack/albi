@@ -3,7 +3,8 @@
 # gp-fake-gateway, with a real utun, routes and DNS. Checks that traffic goes
 # through the tunnel (the fake answers ICMP echo for any address), that
 # split and full tunnels route what they should, that DNS is published as
-# configured, that a dropped tunnel reconnects, and that the network is back
+# configured, that a dropped tunnel takes its routes out until it reconnects
+# while traffic from the tunnel's address waits in the utun, and that the network is back
 # to its snapshot afterwards: after SIGTERM, and after kill -9 plus a sweep of
 # the excluded-route journal.
 #
@@ -47,6 +48,9 @@ route_if() { route -n get "$1" 2>/dev/null | awk '/interface:/ { print $2 }'; }
 route_gw() { route -n get "$1" 2>/dev/null | awk '/gateway:/ { print $2 }'; }
 first_resolver() { scutil --dns | awk '/^resolver #1/ { f = 1 } f && /nameserver\[0\]/ { print $3; exit }'; }
 dns_state() { scutil --dns | grep -E 'nameserver|domain|search' | sort -u; }
+# Packets the kernel has sent into an interface (netstat's Opkts, counted from
+# the end since the link row has no address).
+utun_opkts() { netstat -n -i -I "$1" | awk -v u="$1" '$1 == u && $3 ~ /Link/ { print $(NF - 2); exit }'; }
 
 CLI_PID=
 GP_PID=
@@ -137,14 +141,47 @@ scenario() {
   n1=$(sessions "sum(x['packets_in'] for x in s)")
   if [ "$n1" -gt "$n0" ]; then pass "$name: fake.test lookup went into the tunnel"; else fail "$name: fake.test lookup sent nothing through the tunnel"; fi
 
-  # The tunnel drops; the session reconnects (gateway socket pinned with --tun).
+  # The tunnel drops, and the reconnect's getconfig takes 8 s. Meanwhile the
+  # routes and DNS are out, so new traffic goes out the physical network, but
+  # traffic from the tunnel's address still goes into the utun (a default
+  # route scoped to it) to wait for the reconnect.
+  ctl PUT /scenario '{"name": "slow reconnect", "rules": [{"when": {"request": "getconfig"}, "delay": 8}]}' >/dev/null
+  local removed0
+  removed0=$(grep -c 'network removed' "$log")
+  routes_out() { [ "$(grep -c 'network removed' "$log")" -gt "$removed0" ]; }
   ctl POST /tunnels/drop >/dev/null
-  reconnected() { [ "$(grep -c 'state connected' "$log")" -ge 2 ]; }
+  if wait_for 5 routes_out; then
+    pass "$name: network removed while the tunnel is down"
+    sleep 1 # configd drops the DNS keys asynchronously
+    if [ "$(route_if 198.51.100.1)" != "$utun" ] && [ "$(route_if 10.99.0.1)" != "$utun" ]; then
+      pass "$name: new traffic goes outside while down"
+    else
+      fail "$name: still routing into $utun while down (198.51.100.1 via $(route_if 198.51.100.1), 10.99.0.1 via $(route_if 10.99.0.1))"
+    fi
+    if scutil --dns | grep -q 'nameserver\[[0-9]*\] : 10.99.0.53'; then fail "$name: tunnel DNS still published while down"; else pass "$name: tunnel DNS gone while down"; fi
+    if [ "$(route -n get -ifscope "$utun" 198.51.100.1 2>/dev/null | awk '/interface:/ { print $2 }')" = "$utun" ]; then
+      pass "$name: scoped route holds the tunnel's own traffic"
+    else
+      fail "$name: no default route scoped to $utun while down"
+    fi
+    # Packets from the tunnel's address must enter the utun (and wait there),
+    # not leave by the physical network.
+    local o0 o1
+    o0=$(utun_opkts "$utun")
+    ping -S 10.99.0.2 -c 2 -i 0.5 -t 2 198.51.100.1 >/dev/null 2>&1
+    o1=$(utun_opkts "$utun")
+    if [ "$o1" -ge $((o0 + 2)) ]; then pass "$name: traffic from 10.99.0.2 still enters $utun while down"; else fail "$name: traffic from 10.99.0.2 left $utun while down (Opkts $o0 -> $o1)"; fi
+  else
+    fail "$name: routes stayed in while the tunnel was down"
+  fi
+  reconnected() { [ "$(grep -c 'state connected' "$log")" -ge 2 ] && [ "$(grep -c 'network applied' "$log")" -ge 2 ]; }
   if wait_for 20 reconnected && ping -c 2 -t 5 10.99.0.1 >/dev/null; then
     pass "$name: reconnected after the tunnel dropped"
   else
     fail "$name: no reconnect after the tunnel dropped"
   fi
+  if [ "$(route_if 10.99.0.1)" = "$utun" ]; then pass "$name: routes back after the reconnect"; else fail "$name: 10.99.0.1 routes via $(route_if 10.99.0.1) after the reconnect"; fi
+  ctl PUT /scenario '{"name": "none"}' >/dev/null
 
   # Stop.
   if [ "$how" = kill9 ]; then sudo kill -9 "$CLI_PID"; else sudo kill -TERM "$CLI_PID"; fi
