@@ -12,8 +12,11 @@
     /// routes and DNS go in only once the session is connected. A gateway socket
     /// pinned to the physical interface can briefly fail right after a new
     /// network service appears, so the tunnel's own connection is made first.
-    /// Routes stay through reconnects, so a full tunnel doesn't leak while it's
-    /// down, and come out when the session stops or needs a login.
+    /// Routes and DNS come out as soon as the session leaves `connected`
+    /// (reconnecting, waiting for the network, re-authenticating, stopped,
+    /// needing a login), so while the tunnel is down traffic goes out the
+    /// physical network instead of into a utun nobody is reading. This fails
+    /// open on purpose: a full tunnel sends traffic in the clear while it's down.
     public final class UtunHost: TunnelHost, @unchecked Sendable {
         public typealias Hooks = HostHooks
 
@@ -157,8 +160,10 @@
                 queue.async { self.install() }
             case .stopped, .needsLogin:
                 queue.async { self.removeNetwork() }
-            default:
-                break
+            case .idle, .connecting, .reconnecting, .waitingForNetwork, .reauthenticating:
+                // The tunnel is down (or not up yet): let traffic out the
+                // physical network until it's connected again.
+                queue.async { if self.applied != nil { self.removeNetwork() } }
             }
             hooks.stateChanged(state)
         }
