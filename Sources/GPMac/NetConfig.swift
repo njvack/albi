@@ -158,10 +158,11 @@
                 sourceRoutes.remove(r)
             }
             for r in want.subtracting(sourceRoutes) {
-                // Already there means a run of ours put it on this utun; it
-                // goes when the utun does either way.
-                try RoutingSocket.add(r, scoped: true)
-                sourceRoutes.insert(r)
+                if try RoutingSocket.add(r, scoped: true) {
+                    sourceRoutes.insert(r)
+                } else {
+                    log("scoped route \(r) not added: the kernel says it exists")
+                }
             }
         }
 

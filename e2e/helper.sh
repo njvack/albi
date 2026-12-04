@@ -165,6 +165,14 @@ scenario() {
       fail "$name: no default route scoped to $utun while down"
       netstat -rn | grep -E "$utun|^default" | sed 's/^/    /'
       route -n get -ifscope "$utun" 198.51.100.1 2>&1 | sed 's/^/    /'
+      # Diagnostics: does route(8) itself get a scoped default onto the utun?
+      sudo -n route -n add -ifscope "$utun" default -interface "$utun" 2>&1 | sed 's/^/    route(8): /'
+      netstat -rn | grep -E "$utun" | sed 's/^/    /'
+      local d0
+      d0=$(utun_opkts "$utun")
+      ping -S 10.99.0.2 -c 2 -i 0.5 -t 2 198.51.100.1 >/dev/null 2>&1
+      note "$name: with route(8)'s scoped default, Opkts $d0 -> $(utun_opkts "$utun")"
+      sudo -n route -n delete -ifscope "$utun" default -interface "$utun" >/dev/null 2>&1
     fi
     # Packets from the tunnel's address must enter the utun (and wait there),
     # not leave by the physical network.
