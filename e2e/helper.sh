@@ -168,7 +168,7 @@ scenario() {
       netstat -rn | grep -E "$utun|^default" | sed 's/^/    /'
       route -n get -ifscope "$utun" 198.51.100.1 2>&1 | sed 's/^/    /'
       # Diagnostics: does route(8) itself get a scoped default onto the utun?
-      sudo -n route -n add -ifscope "$utun" default -interface "$utun" 2>&1 | sed 's/^/    route(8): /'
+      sudo -n route -nv add -ifscope "$utun" default -interface "$utun" 2>&1 | sed 's/^/    route(8): /'
       netstat -rn | grep -E "$utun" | sed 's/^/    /'
       local d0
       d0=$(utun_opkts "$utun")
