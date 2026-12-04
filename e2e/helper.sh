@@ -103,6 +103,8 @@ scenario() {
   grep -E 'tun |network applied|settings' "$log" | sed 's/^/  /'
 
   # While up.
+  echo "  $utun routes while up:"
+  netstat -rn | grep -E "$utun" | sed 's/^/    /'
   if ifconfig "$utun" 2>/dev/null | grep -q 'inet 10.99.0.2 '; then pass "$name: $utun has 10.99.0.2"; else fail "$name: $utun has no 10.99.0.2"; fi
   if [ "$(route_if 10.99.0.1)" = "$utun" ]; then pass "$name: 10.99.0.1 routes into $utun"; else fail "$name: 10.99.0.1 routes via $(route_if 10.99.0.1)"; fi
   if ping -c 3 -i 0.5 -t 5 10.99.0.1 >/dev/null; then pass "$name: ping 10.99.0.1 through the tunnel"; else fail "$name: no ping reply from 10.99.0.1"; fi
