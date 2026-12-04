@@ -173,7 +173,10 @@
         public var summary: String {
             let inc = tunnelRoutes.map { "\($0.destination)/\($0.prefixLength)" }.sorted().joined(separator: ",")
             let exc = excluded.map(\.description).sorted().joined(separator: ",")
-            return "routes=\(inc) excluded=\(exc.isEmpty ? "-" : exc) dns-service=\(dnsKeys.isEmpty ? "-" : serviceID)"
+            let held = sourceRoutes.map { "\($0.destination)/\($0.prefixLength)" }.sorted().joined(separator: ",")
+            let dns = dnsKeys.isEmpty ? "-" : serviceID
+            return "routes=\(inc) excluded=\(exc.isEmpty ? "-" : exc) held=\(held.isEmpty ? "-" : held) "
+                + "dns-service=\(dns)"
         }
 
         private func routeExcluded(via router: String?) throws {

@@ -163,6 +163,8 @@ scenario() {
       pass "$name: scoped route holds the tunnel's own traffic"
     else
       fail "$name: no default route scoped to $utun while down"
+      netstat -rn | grep -E "$utun|^default" | sed 's/^/    /'
+      route -n get -ifscope "$utun" 198.51.100.1 2>&1 | sed 's/^/    /'
     fi
     # Packets from the tunnel's address must enter the utun (and wait there),
     # not leave by the physical network.
