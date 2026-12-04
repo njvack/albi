@@ -61,6 +61,9 @@ import Testing
             #expect(h.rtm_flags & 0x100_0000 != 0)  // RTF_IFSCOPE
             #expect(UInt32(h.rtm_index) == if_nametoindex("lo0"))
             #expect(h.rtm_addrs == 0x7)
+            // dst, the link-address gateway, and an empty (4-byte) netmask.
+            let gw = try #require(RoutingSocket.linkAddress("lo0"))
+            #expect(m.count == MemoryLayout<rt_msghdr>.size + 16 + RoutingSocket.pad(gw).count + 4)
             let plain = try RoutingSocket.message(RoutingSocket.rtmAdd, r)
             let p = plain.withUnsafeBytes { $0.loadUnaligned(as: rt_msghdr.self) }
             #expect(p.rtm_flags & 0x100_0000 == 0)

@@ -435,7 +435,11 @@
                 flags |= rtfHost
             } else {
                 addrs |= rtaNetmask
-                body += pad(netmask(r.prefixLength, v6: v6))
+                // A default route's mask goes as an empty sockaddr, as route(8)
+                // sends it. With a full-length zero mask the kernel made a
+                // scoped default into a route via the utun's own address,
+                // which went when the tunnel's other routes were deleted.
+                body += r.prefixLength == 0 ? pad([]) : pad(netmask(r.prefixLength, v6: v6))
             }
 
             var index: UInt16 = 0
