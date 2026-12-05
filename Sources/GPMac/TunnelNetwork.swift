@@ -23,7 +23,9 @@
         ) throws -> String
         /// Re-points the gateway and excluded routes at a new router.
         func updateRouter(_ router: String?) throws
-        /// Takes out the routes and DNS. The utun stays.
+        /// Takes out the routes and DNS, so traffic goes out the physical
+        /// network. Traffic from the tunnel's own addresses stays in the utun,
+        /// which stays.
         func remove()
         /// Takes out everything and lets go of the utun. Once only.
         func close()
@@ -62,7 +64,7 @@
 
         public func updateRouter(_ router: String?) throws { try net.updateRouter(router) }
 
-        public func remove() { net.teardown() }
+        public func remove() { net.teardown(keepingService: true) }
 
         public func close() { net.teardown() }
     }

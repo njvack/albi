@@ -34,6 +34,11 @@
     ///   the utun goes away, however the process ends.
     /// - DNS is published as temporary dynamic-store keys, which configd drops
     ///   when this process's store session ends.
+    /// - The service's IPv4 key also makes configd add a default route scoped
+    ///   to the utun. The kernel uses it only for packets from the utun's own
+    ///   address, so while the tunnel is down (`teardown(keepingService:)`)
+    ///   connections made through it wait in the utun instead of leaking out,
+    ///   and everything else follows the physical network's routes.
     /// - Excluded routes go via the physical router and would outlive the
     ///   process, so each is written to a journal before it's added. `sweep`
     ///   removes whatever a journal still lists, at the next startup.
@@ -68,6 +73,8 @@
         /// never deleted, and logged once.
         private var skipped: Set<RouteSpec> = []
         private var dnsKeys: [String] = []
+        /// The service's IPv4 key and the value published there.
+        private var ipv4Key: (key: String, value: NSDictionary)?
 
         public init(journal: URL = NetConfig.defaultJournal, log: @escaping @Sendable (String) -> Void) {
             self.journal = journal
@@ -140,7 +147,8 @@
         public var summary: String {
             let inc = tunnelRoutes.map { "\($0.destination)/\($0.prefixLength)" }.sorted().joined(separator: ",")
             let exc = excluded.map(\.description).sorted().joined(separator: ",")
-            return "routes=\(inc) excluded=\(exc.isEmpty ? "-" : exc) dns-service=\(dnsKeys.isEmpty ? "-" : serviceID)"
+            let service = dnsKeys.isEmpty && ipv4Key == nil ? "-" : serviceID
+            return "routes=\(inc) excluded=\(exc.isEmpty ? "-" : exc) dns-service=\(service)"
         }
 
         private func routeExcluded(via router: String?) throws {
@@ -190,8 +198,12 @@
 
         private func publishDNS(_ s: TunnelSettings, interface: String, mode: DNSMode) throws {
             removeDNS()
-            guard !s.dnsServers.isEmpty else { return }
+            guard !s.dnsServers.isEmpty else {
+                removeServiceIPv4()
+                return
+            }
             guard let v4 = s.ipv4Address else {
+                removeServiceIPv4()
                 log("no IPv4 address; tunnel DNS not published")
                 return
             }
@@ -219,13 +231,24 @@
             var dns: [String: Any] = ["ServerAddresses": s.dnsServers]
             dns["SupplementalMatchDomains"] = all ? [""] + domains : domains
             if all && !s.searchDomains.isEmpty { dns["SearchDomains"] = s.searchDomains }
-            for (suffix, value) in [("IPv4", ipv4), ("DNS", dns)] {
-                let key = "State:/Network/Service/\(serviceID)/\(suffix)"
-                guard SCDynamicStoreAddTemporaryValue(store, key as CFString, value as NSDictionary) else {
-                    throw SystemError(
-                        "SCDynamicStoreAddTemporaryValue \(key): \(String(cString: SCErrorString(SCError())))", EIO)
-                }
-                dnsKeys.append(key)
+            // The IPv4 key stays through reconnects (see `teardown`), so it's
+            // only replaced when it changes.
+            let ipv4Value = ipv4 as NSDictionary
+            if ipv4Key?.value != ipv4Value {
+                removeServiceIPv4()
+                let key = "State:/Network/Service/\(serviceID)/IPv4"
+                try addTemporary(store, key, ipv4Value)
+                ipv4Key = (key, ipv4Value)
+            }
+            let key = "State:/Network/Service/\(serviceID)/DNS"
+            try addTemporary(store, key, dns as NSDictionary)
+            dnsKeys.append(key)
+        }
+
+        private func addTemporary(_ store: SCDynamicStore, _ key: String, _ value: NSDictionary) throws {
+            guard SCDynamicStoreAddTemporaryValue(store, key as CFString, value) else {
+                throw SystemError(
+                    "SCDynamicStoreAddTemporaryValue \(key): \(String(cString: SCErrorString(SCError())))", EIO)
             }
         }
 
@@ -250,13 +273,23 @@
             dnsKeys = []
         }
 
+        private func removeServiceIPv4() {
+            guard let store, let k = ipv4Key?.key else { return }
+            SCDynamicStoreRemoveValue(store, k as CFString)
+            ipv4Key = nil
+        }
+
         // MARK: Teardown
 
         /// Removes everything this object added. The utun's own routes would go
         /// with the interface anyway; they're removed here too so a clean stop
-        /// doesn't depend on that.
-        public func teardown() {
+        /// doesn't depend on that. `keepingService` leaves the service's IPv4
+        /// key, and with it configd's default route scoped to the utun, for
+        /// while the tunnel is down: traffic from the tunnel's address waits in
+        /// the utun. configd drops it when this process's store session ends.
+        public func teardown(keepingService: Bool = false) {
             removeDNS()
+            if !keepingService { removeServiceIPv4() }
             for r in tunnelRoutes { _ = try? RoutingSocket.delete(r) }
             tunnelRoutes = []
             for r in excluded {
