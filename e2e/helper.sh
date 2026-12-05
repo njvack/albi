@@ -103,8 +103,6 @@ scenario() {
   grep -E 'tun |network applied|settings' "$log" | sed 's/^/  /'
 
   # While up.
-  echo "  $utun routes while up:"
-  netstat -rn | grep -E "$utun" | sed 's/^/    /'
   if ifconfig "$utun" 2>/dev/null | grep -q 'inet 10.99.0.2 '; then pass "$name: $utun has 10.99.0.2"; else fail "$name: $utun has no 10.99.0.2"; fi
   if [ "$(route_if 10.99.0.1)" = "$utun" ]; then pass "$name: 10.99.0.1 routes into $utun"; else fail "$name: 10.99.0.1 routes via $(route_if 10.99.0.1)"; fi
   if ping -c 3 -i 0.5 -t 5 10.99.0.1 >/dev/null; then pass "$name: ping 10.99.0.1 through the tunnel"; else fail "$name: no ping reply from 10.99.0.1"; fi
@@ -145,8 +143,8 @@ scenario() {
 
   # The tunnel drops, and the reconnect's getconfig takes 8 s. Meanwhile the
   # routes and DNS are out, so new traffic goes out the physical network, but
-  # traffic from the tunnel's address still goes into the utun (a default
-  # route scoped to it) to wait for the reconnect.
+  # traffic from the tunnel's address still goes into the utun (configd's
+  # default route scoped to it) to wait for the reconnect.
   ctl PUT /scenario '{"name": "slow reconnect", "rules": [{"when": {"request": "getconfig"}, "delay": 8}]}' >/dev/null
   local removed0
   removed0=$(grep -c 'network removed' "$log")
@@ -166,15 +164,6 @@ scenario() {
     else
       fail "$name: no default route scoped to $utun while down"
       netstat -rn | grep -E "$utun|^default" | sed 's/^/    /'
-      route -n get -ifscope "$utun" 198.51.100.1 2>&1 | sed 's/^/    /'
-      # Diagnostics: does route(8) itself get a scoped default onto the utun?
-      sudo -n route -nv add -ifscope "$utun" default -interface "$utun" 2>&1 | sed 's/^/    route(8): /'
-      netstat -rn | grep -E "$utun" | sed 's/^/    /'
-      local d0
-      d0=$(utun_opkts "$utun")
-      ping -S 10.99.0.2 -c 2 -i 0.5 -t 2 198.51.100.1 >/dev/null 2>&1
-      note "$name: with route(8)'s scoped default, Opkts $d0 -> $(utun_opkts "$utun")"
-      sudo -n route -n delete -ifscope "$utun" default -interface "$utun" >/dev/null 2>&1
     fi
     # Packets from the tunnel's address must enter the utun (and wait there),
     # not leave by the physical network.

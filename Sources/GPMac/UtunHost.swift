@@ -18,8 +18,8 @@
     /// physical network instead of into a utun nobody is reading. This fails
     /// open on purpose: a full tunnel sends new traffic in the clear while it's
     /// down. Connections already open through the tunnel keep their tunnel
-    /// source address, and a route scoped to the utun keeps them in it, so
-    /// they wait for the reconnect rather than leak or break.
+    /// source address, and the default route configd scopes to the utun keeps
+    /// them in it (see `NetConfig`), so they wait for the reconnect.
     public final class UtunHost: TunnelHost, @unchecked Sendable {
         public typealias Hooks = HostHooks
 

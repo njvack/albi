@@ -64,7 +64,7 @@
 
         public func updateRouter(_ router: String?) throws { try net.updateRouter(router) }
 
-        public func remove() { net.teardown(keepingSources: true) }
+        public func remove() { net.teardown(keepingService: true) }
 
         public func close() { net.teardown() }
     }

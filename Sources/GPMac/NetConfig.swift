@@ -32,13 +32,13 @@
     ///
     /// - Routes into the tunnel go on the utun, so the kernel purges them when
     ///   the utun goes away, however the process ends.
-    /// - A default route scoped to the utun (`route add -ifscope`) holds
-    ///   traffic from the tunnel's own addresses. The kernel uses it only for
-    ///   packets whose source is on the utun, so connections opened through
-    ///   the tunnel stay in it while the other routes are out (see `teardown`)
-    ///   and new connections go out the physical network.
     /// - DNS is published as temporary dynamic-store keys, which configd drops
     ///   when this process's store session ends.
+    /// - The service's IPv4 key also makes configd add a default route scoped
+    ///   to the utun. The kernel uses it only for packets from the utun's own
+    ///   address, so while the tunnel is down (`teardown(keepingService:)`)
+    ///   connections made through it wait in the utun instead of leaking out,
+    ///   and everything else follows the physical network's routes.
     /// - Excluded routes go via the physical router and would outlive the
     ///   process, so each is written to a journal before it's added. `sweep`
     ///   removes whatever a journal still lists, at the next startup.
@@ -72,9 +72,9 @@
         /// Routes we wanted that something else had already put in. Not ours:
         /// never deleted, and logged once.
         private var skipped: Set<RouteSpec> = []
-        /// Default routes scoped to the utun, for traffic from its addresses.
-        private var sourceRoutes: Set<RouteSpec> = []
         private var dnsKeys: [String] = []
+        /// The service's IPv4 key and the value published there.
+        private var ipv4Key: (key: String, value: NSDictionary)?
 
         public init(journal: URL = NetConfig.defaultJournal, log: @escaping @Sendable (String) -> Void) {
             self.journal = journal
@@ -136,34 +136,7 @@
                     foreign(r)
                 }
             }
-            try holdTunnelSources(settings, interface: interface)
             try publishDNS(settings, interface: interface, mode: dnsMode)
-        }
-
-        /// A default route scoped to the utun for each address family the
-        /// tunnel has an address in. The kernel looks up scoped routes for a
-        /// packet whose source address belongs to the utun, so connections
-        /// made through the tunnel keep going into it (and wait there) while
-        /// the tunnel is down and the unscoped routes are out.
-        private func holdTunnelSources(_ settings: TunnelSettings, interface: String) throws {
-            var want = Set<RouteSpec>()
-            if settings.ipv4Address != nil {
-                want.insert(RouteSpec(destination: "0.0.0.0", prefixLength: 0, interface: interface))
-            }
-            if settings.ipv6Address != nil {
-                want.insert(RouteSpec(destination: "::", prefixLength: 0, interface: interface))
-            }
-            for r in sourceRoutes.subtracting(want) {
-                _ = try? RoutingSocket.delete(r, scoped: true)
-                sourceRoutes.remove(r)
-            }
-            for r in want.subtracting(sourceRoutes) {
-                if try RoutingSocket.add(r, scoped: true) {
-                    sourceRoutes.insert(r)
-                } else {
-                    log("scoped route \(r) not added: the kernel says it exists")
-                }
-            }
         }
 
         /// Re-points excluded routes at a new router after a network change.
@@ -174,10 +147,8 @@
         public var summary: String {
             let inc = tunnelRoutes.map { "\($0.destination)/\($0.prefixLength)" }.sorted().joined(separator: ",")
             let exc = excluded.map(\.description).sorted().joined(separator: ",")
-            let held = sourceRoutes.map { "\($0.destination)/\($0.prefixLength)" }.sorted().joined(separator: ",")
-            let dns = dnsKeys.isEmpty ? "-" : serviceID
-            return "routes=\(inc) excluded=\(exc.isEmpty ? "-" : exc) held=\(held.isEmpty ? "-" : held) "
-                + "dns-service=\(dns)"
+            let service = dnsKeys.isEmpty && ipv4Key == nil ? "-" : serviceID
+            return "routes=\(inc) excluded=\(exc.isEmpty ? "-" : exc) dns-service=\(service)"
         }
 
         private func routeExcluded(via router: String?) throws {
@@ -227,8 +198,12 @@
 
         private func publishDNS(_ s: TunnelSettings, interface: String, mode: DNSMode) throws {
             removeDNS()
-            guard !s.dnsServers.isEmpty else { return }
+            guard !s.dnsServers.isEmpty else {
+                removeServiceIPv4()
+                return
+            }
             guard let v4 = s.ipv4Address else {
+                removeServiceIPv4()
                 log("no IPv4 address; tunnel DNS not published")
                 return
             }
@@ -256,13 +231,24 @@
             var dns: [String: Any] = ["ServerAddresses": s.dnsServers]
             dns["SupplementalMatchDomains"] = all ? [""] + domains : domains
             if all && !s.searchDomains.isEmpty { dns["SearchDomains"] = s.searchDomains }
-            for (suffix, value) in [("IPv4", ipv4), ("DNS", dns)] {
-                let key = "State:/Network/Service/\(serviceID)/\(suffix)"
-                guard SCDynamicStoreAddTemporaryValue(store, key as CFString, value as NSDictionary) else {
-                    throw SystemError(
-                        "SCDynamicStoreAddTemporaryValue \(key): \(String(cString: SCErrorString(SCError())))", EIO)
-                }
-                dnsKeys.append(key)
+            // The IPv4 key stays through reconnects (see `teardown`), so it's
+            // only replaced when it changes.
+            let ipv4Value = ipv4 as NSDictionary
+            if ipv4Key?.value != ipv4Value {
+                removeServiceIPv4()
+                let key = "State:/Network/Service/\(serviceID)/IPv4"
+                try addTemporary(store, key, ipv4Value)
+                ipv4Key = (key, ipv4Value)
+            }
+            let key = "State:/Network/Service/\(serviceID)/DNS"
+            try addTemporary(store, key, dns as NSDictionary)
+            dnsKeys.append(key)
+        }
+
+        private func addTemporary(_ store: SCDynamicStore, _ key: String, _ value: NSDictionary) throws {
+            guard SCDynamicStoreAddTemporaryValue(store, key as CFString, value) else {
+                throw SystemError(
+                    "SCDynamicStoreAddTemporaryValue \(key): \(String(cString: SCErrorString(SCError())))", EIO)
             }
         }
 
@@ -287,19 +273,23 @@
             dnsKeys = []
         }
 
+        private func removeServiceIPv4() {
+            guard let store, let k = ipv4Key?.key else { return }
+            SCDynamicStoreRemoveValue(store, k as CFString)
+            ipv4Key = nil
+        }
+
         // MARK: Teardown
 
         /// Removes everything this object added. The utun's own routes would go
         /// with the interface anyway; they're removed here too so a clean stop
-        /// doesn't depend on that. `keepingSources` leaves the scoped routes
-        /// that hold the tunnel's own traffic in the utun, for while the tunnel
-        /// is down; they go with the utun when it closes.
-        public func teardown(keepingSources: Bool = false) {
+        /// doesn't depend on that. `keepingService` leaves the service's IPv4
+        /// key, and with it configd's default route scoped to the utun, for
+        /// while the tunnel is down: traffic from the tunnel's address waits in
+        /// the utun. configd drops it when this process's store session ends.
+        public func teardown(keepingService: Bool = false) {
             removeDNS()
-            if !keepingSources {
-                for r in sourceRoutes { _ = try? RoutingSocket.delete(r, scoped: true) }
-                sourceRoutes = []
-            }
+            if !keepingService { removeServiceIPv4() }
             for r in tunnelRoutes { _ = try? RoutingSocket.delete(r) }
             tunnelRoutes = []
             for r in excluded {
@@ -365,7 +355,6 @@
         static let rtfGateway: Int32 = 0x2
         static let rtfHost: Int32 = 0x4
         static let rtfStatic: Int32 = 0x800
-        static let rtfIfscope: Int32 = 0x100_0000
         static let rtaDst: Int32 = 0x1
         static let rtaGateway: Int32 = 0x2
         static let rtaNetmask: Int32 = 0x4
@@ -377,9 +366,9 @@
         /// destination and mask: it isn't ours, so the caller must not delete
         /// it later.
         @discardableResult
-        public static func add(_ r: RouteSpec, scoped: Bool = false) throws -> Bool {
+        public static func add(_ r: RouteSpec) throws -> Bool {
             do {
-                try send(rtmAdd, r, scoped: scoped)
+                try send(rtmAdd, r)
                 return true
             } catch let e as SystemError where e.code == EEXIST {
                 return false
@@ -388,17 +377,17 @@
 
         /// Deletes `r`. Returns false if it wasn't there.
         @discardableResult
-        public static func delete(_ r: RouteSpec, scoped: Bool = false) throws -> Bool {
+        public static func delete(_ r: RouteSpec) throws -> Bool {
             do {
-                try send(rtmDelete, r, scoped: scoped)
+                try send(rtmDelete, r)
                 return true
             } catch let e as SystemError where e.code == ESRCH {
                 return false
             }
         }
 
-        static func send(_ type: UInt8, _ r: RouteSpec, scoped: Bool = false) throws {
-            let msg = try message(type, r, scoped: scoped)
+        static func send(_ type: UInt8, _ r: RouteSpec) throws {
+            let msg = try message(type, r)
             let s = socket(PF_ROUTE, SOCK_RAW, 0)
             guard s >= 0 else { throw SystemError("socket(PF_ROUTE)") }
             defer { close(s) }
@@ -409,9 +398,7 @@
             }
         }
 
-        /// `scoped`: the route applies only to traffic scoped to `r.interface`
-        /// (route's -ifscope).
-        static func message(_ type: UInt8, _ r: RouteSpec, scoped: Bool = false) throws -> [UInt8] {
+        static func message(_ type: UInt8, _ r: RouteSpec) throws -> [UInt8] {
             let v6 = r.isIPv6
             let full = v6 ? 128 : 32
             guard let dst = sockaddrBytes(r.destination) else {
@@ -435,19 +422,7 @@
                 flags |= rtfHost
             } else {
                 addrs |= rtaNetmask
-                // A default route's mask goes as an empty sockaddr, as route(8)
-                // sends it. With a full-length zero mask the kernel made a
-                // scoped default into a route via the utun's own address,
-                // which went when the tunnel's other routes were deleted.
-                body += r.prefixLength == 0 ? pad([]) : pad(netmask(r.prefixLength, v6: v6))
-            }
-
-            var index: UInt16 = 0
-            if scoped {
-                let i = r.interface.map { if_nametoindex($0) } ?? 0
-                guard i != 0 else { throw SystemError("scoped route \(r) has no interface", ENXIO) }
-                index = UInt16(i)
-                flags |= rtfIfscope
+                body += pad(netmask(r.prefixLength, v6: v6))
             }
 
             var hdr = rt_msghdr()
@@ -457,7 +432,6 @@
             hdr.rtm_type = type
             hdr.rtm_flags = flags
             hdr.rtm_addrs = addrs
-            hdr.rtm_index = index
             hdr.rtm_seq = lock.withLock {
                 seq += 1
                 return seq
