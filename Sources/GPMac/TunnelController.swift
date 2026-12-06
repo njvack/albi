@@ -436,7 +436,6 @@
         }
 
         static func isPush(_ answer: String) -> Bool { answer == "1" || answer.lowercased() == "push" }
-        }
     }
 
     final class HostRef: @unchecked Sendable {
