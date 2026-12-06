@@ -183,8 +183,12 @@
         private func run(_ p: StoredProfile, password: String?, generation gen: Int) async {
             var attempt = 0
             var password = password
+            // Only the first start is the user's own; retries and restarts run
+            // unattended and ask before sending a second factor.
+            var attended = true
             while gen == generation {
-                let c = makeController(p, password: password, generation: gen)
+                let c = makeController(p, password: password, attended: attended, generation: gen)
+                attended = false
                 controller = c
                 do {
                     try await c.start()
@@ -228,12 +232,14 @@
             }
         }
 
-        private func makeController(_ p: StoredProfile, password: String?, generation gen: Int) -> TunnelController {
+        private func makeController(
+            _ p: StoredProfile, password: String?, attended: Bool, generation gen: Int
+        ) -> TunnelController {
             let profile = p.profile
             let serverHost = Self.host(profile.server)
             let config = TunnelController.Configuration(
                 profile: profile, password: password, diagnostics: stored.diagnostics,
-                diagnosticsDirectory: diagnosticsDirectory, keychain: keychain)
+                diagnosticsDirectory: diagnosticsDirectory, keychain: keychain, attended: attended)
             return TunnelController(
                 config,
                 hipReport: { [hip] ctx in try await hip.report(for: ctx) },

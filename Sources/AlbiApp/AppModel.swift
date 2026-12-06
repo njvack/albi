@@ -217,13 +217,21 @@
             case .waitingForPush where old.state != .waitingForPush:
                 notify("push", "Approve the sign-in", "Albi sent a push to your phone for \(name).")
             case .needsSecondFactor where login == nil:
-                // An unattended re-auth needs a code: bring back the login window's code step.
+                // An unattended re-auth needs a second factor: bring back the login
+                // window's code step. A profile with a fixed answer (a push) has it
+                // filled in, so being there to press Continue is the whole step.
+                var fixed: String?
                 if let p = connectedProfile ?? selectedProfile {
+                    fixed = p.settings.secondFactor
                     login = LoginRequest(
                         profileID: p.id, username: p.settings.username, savePassword: p.settings.savePassword,
-                        submitted: true)
+                        code: fixed ?? "", submitted: true)
                 }
-                notify("code", "Verification code needed", "\(name) needs a code to stay connected.")
+                if fixed != nil {
+                    notify("code", "Sign in again", "\(name) needs to sign in again. Choose Continue to send the push.")
+                } else {
+                    notify("code", "Verification code needed", "\(name) needs a code to stay connected.")
+                }
             case .connected:
                 login = nil
             case .needsLogin(let reason):

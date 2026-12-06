@@ -203,6 +203,25 @@
             #expect(log.all == ["code:Code?", "auth"])
         }
 
+        @Test func unattendedAsksBeforeAPush() async throws {
+            let log = EventLog()
+            let c = ControllerCredentials(
+                username: "nate", password: "pw", secondFactor: "1", attended: false,
+                ask: { _ in "1" }, onEvent: log.add)
+            #expect(try await c.answer(.challenge(message: "push?")) == "1")
+            #expect(log.all == ["code:push?", "push"])
+        }
+
+        @Test func unattendedWithNoWayToAskSendsNoPush() async {
+            let log = EventLog()
+            let c = ControllerCredentials(
+                username: "nate", password: "pw", secondFactor: "1", attended: false, ask: nil, onEvent: log.add)
+            await #expect(throws: StoredCredentials.NeedsUser.self) {
+                try await c.answer(.challenge(message: "push?"))
+            }
+            #expect(log.all.isEmpty)
+        }
+
         @Test func noWayToAskNeedsTheUser() async {
             let c = ControllerCredentials(
                 username: "nate", password: "pw", secondFactor: nil, ask: nil, onEvent: { _ in })
