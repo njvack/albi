@@ -64,11 +64,17 @@
             /// Pin gateway connections to the physical interface (albi-cli's
             /// --pin-interface). Off: the host route to the gateway is enough.
             public var pinInterface: Bool
+            /// Someone is at the computer for this start (they just pressed
+            /// Connect). When false, a second-factor challenge isn't answered
+            /// from the profile, so nobody gets a push they can't approve: the
+            /// user is asked instead, through `askSecondFactor`. Re-auths are
+            /// always treated as unattended.
+            public var attended: Bool
 
             public init(
                 profile: Profile, password: String?, diagnostics: DiagnosticsSettings = DiagnosticsSettings(),
                 diagnosticsDirectory: URL = DiagnosticsSettings.systemDirectory, keychain: KeychainStore,
-                pinInterface: Bool = false
+                pinInterface: Bool = false, attended: Bool = true
             ) {
                 self.profile = profile
                 self.password = password
@@ -76,6 +82,7 @@
                 self.diagnosticsDirectory = diagnosticsDirectory
                 self.keychain = keychain
                 self.pinInterface = pinInterface
+                self.attended = attended
             }
         }
 
@@ -225,8 +232,9 @@
             if cookie == nil {
                 guard let password else { throw ControllerError("no saved password: log in from the app") }
                 onEvent(.authenticating)
+                let creds = credentials(password: password, attended: configuration.attended)
                 let r = try await Login(
-                    transport: connector, credentials: credentials(password: password), client: client,
+                    transport: connector, credentials: creds, client: client,
                     username: profile.username
                 )
                 .run(profile.target)
@@ -261,7 +269,8 @@
                     guard let pw = self.password else { throw StoredCredentials.NeedsUser() }
                     self.onEvent(.authenticating)
                     let r = try await Login(
-                        transport: connector, credentials: self.credentials(password: pw), client: clientInfo,
+                        transport: connector, credentials: self.credentials(password: pw, attended: false),
+                        client: clientInfo,
                         username: profile.username
                     )
                     .run(profile.target)
@@ -385,11 +394,13 @@
         }
 
         /// Answers the login's prompts from the profile, the password, and (for
-        /// a profile that asks each time) the user, through `askSecondFactor`.
-        func credentials(password: String) -> ControllerCredentials {
+        /// a profile that asks each time, or a login nobody started) the user,
+        /// through `askSecondFactor`.
+        func credentials(password: String, attended: Bool) -> ControllerCredentials {
             ControllerCredentials(
                 username: configuration.profile.username, password: password,
-                secondFactor: configuration.profile.secondFactor, ask: askSecondFactor, onEvent: onEvent)
+                secondFactor: configuration.profile.secondFactor, attended: attended, ask: askSecondFactor,
+                onEvent: onEvent)
         }
     }
 
@@ -397,6 +408,9 @@
         var username: String
         var password: String
         var secondFactor: String?
+        /// False: don't answer a challenge from `secondFactor` (that would
+        /// send a push nobody may be there to approve); ask, or need the user.
+        var attended = true
         var ask: (@Sendable (String) async throws -> String)?
         var onEvent: @Sendable (TunnelController.Event) -> Void
 
@@ -409,17 +423,19 @@
             case .password(_, _, _, true):
                 throw GPError.badCredentials("the gateway rejected the username or password")
             case .challenge(let message):
-                if let secondFactor {
-                    if secondFactor == "1" || secondFactor.lowercased() == "push" { onEvent(.waitingForPush) }
+                if let secondFactor, attended {
+                    if Self.isPush(secondFactor) { onEvent(.waitingForPush) }
                     return secondFactor
                 }
                 guard let ask else { throw StoredCredentials.NeedsUser() }
                 onEvent(.needsSecondFactor(prompt: message))
                 let code = try await ask(message)
-                onEvent(.authenticating)
+                onEvent(Self.isPush(code) ? .waitingForPush : .authenticating)
                 return code
             }
         }
+
+        static func isPush(_ answer: String) -> Bool { answer == "1" || answer.lowercased() == "push" }
     }
 
     final class HostRef: @unchecked Sendable {
