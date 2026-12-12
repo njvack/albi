@@ -166,6 +166,9 @@
         let connected: Bool
         @State private var draft: VPNProfile
         @State private var fixedAnswer: String
+        /// Whether an authenticator secret is saved for the profile.
+        @State private var hasSecret = false
+        @State private var addingSecret = false
 
         init(model: AppModel, profile: VPNProfile, connected: Bool) {
             self.model = model
@@ -193,25 +196,40 @@
                 }
                 Section {
                     TextField("Username", text: $draft.settings.username)
-                    Picker("Second factor", selection: asksEachTime) {
-                        Text("Ask me each time").tag(true)
-                        Text("Always answer with").tag(false)
+                    Picker("Second factor", selection: factorMode) {
+                        Text("Ask me each time").tag(FactorMode.ask)
+                        Text("Always answer with").tag(FactorMode.fixed)
+                        Text("Make a code from an authenticator secret").tag(FactorMode.oneTimePassword)
                     }
-                    if !asksEachTime.wrappedValue {
+                    switch factorMode.wrappedValue {
+                    case .fixed:
                         TextField("Answer", text: $fixedAnswer, prompt: Text("1"))
                             .onChange(of: fixedAnswer) { _, a in draft.secondFactor = .fixed(a) }
+                    case .oneTimePassword:
+                        LabeledContent("Authenticator") {
+                            HStack {
+                                Text(hasSecret ? "Saved in the keychain" : "Not added yet")
+                                    .foregroundStyle(hasSecret ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                                Button(hasSecret ? "Replace…" : "Add…") {
+                                    Task {
+                                        // The secret is kept under the profile's
+                                        // saved username and server.
+                                        await model.save(draft)
+                                        addingSecret = true
+                                    }
+                                }
+                            }
+                        }
+                    case .ask:
+                        EmptyView()
                     }
                     Toggle("Save password for unattended reconnect", isOn: $draft.settings.savePassword)
                 } header: {
                     Text("Login")
                 } footer: {
-                    Text(
-                        draft.canReconnectUnattended
-                            ? "Albi can log in again by itself when the gateway's login expires. An answer of 1 sends a push to your phone."
-                            : "Albi will ask you to log in again when the gateway's login expires."
-                    )
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    Text(loginFooter)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
                 Section {
                     TextField("Certificate pins", text: pins, prompt: Text("Use the system's trusted certificates"))
@@ -242,6 +260,14 @@
                 }
             }
             .formStyle(.grouped)
+            .sheet(isPresented: $addingSecret) {
+                OneTimePasswordSheet(model: model, profileID: draft.id) { hasSecret = true }
+            }
+            .task(id: "\(draft.settings.username)@\(draft.settings.server)") {
+                // Wait for the debounced save below, which the secret's lookup follows.
+                try? await Task.sleep(for: .milliseconds(800))
+                hasSecret = await model.hasOneTimePassword(draft.id)
+            }
             .task(id: draft) {
                 try? await Task.sleep(for: .milliseconds(600))
                 guard !Task.isCancelled, draft != model.profiles.first(where: { $0.id == draft.id }) else { return }
@@ -249,10 +275,36 @@
             }
         }
 
-        private var asksEachTime: Binding<Bool> {
+        private enum FactorMode: Hashable { case ask, fixed, oneTimePassword }
+
+        private var factorMode: Binding<FactorMode> {
             Binding(
-                get: { draft.secondFactor == .askEachTime },
-                set: { draft.secondFactor = $0 ? .askEachTime : .fixed(fixedAnswer) })
+                get: {
+                    switch draft.secondFactor {
+                    case .askEachTime: .ask
+                    case .fixed: .fixed
+                    case .oneTimePassword: .oneTimePassword
+                    }
+                },
+                set: {
+                    switch $0 {
+                    case .ask: draft.secondFactor = .askEachTime
+                    case .fixed: draft.secondFactor = .fixed(fixedAnswer)
+                    case .oneTimePassword: draft.secondFactor = .oneTimePassword
+                    }
+                })
+        }
+
+        private var loginFooter: String {
+            guard draft.canReconnectUnattended else {
+                return "Albi will ask you to log in again when the gateway's login expires."
+            }
+            if draft.secondFactor == .oneTimePassword {
+                return
+                    "Albi answers the gateway with a code it makes itself, so it can log in again on its own when the gateway's login expires, even with nobody at the Mac."
+            }
+            return
+                "Albi can log in again by itself when the gateway's login expires. An answer of 1 sends a push to your phone."
         }
 
         private var reportedVersion: Binding<String> {

@@ -16,6 +16,11 @@
         /// Fixed answer to the second-factor challenge ("1" for a push), or nil to
         /// need the user each time (no unattended re-auth then).
         public var secondFactor: String? = "1"
+        /// Answer the second-factor challenge with a code from the
+        /// authenticator secret (an `otpauth://` URI) saved in the keychain;
+        /// see `OneTimeCodes`. Takes the place of `secondFactor`. Optional so
+        /// profiles saved before it existed still decode.
+        public var oneTimePassword: Bool?
         /// Save the password so the extension can log in again by itself.
         public var savePassword = true
         /// Make HIP reports with the hipreport embedded in the extension's own

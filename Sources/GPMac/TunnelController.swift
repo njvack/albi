@@ -70,14 +70,19 @@
             /// user is asked instead, through `askSecondFactor`. Re-auths are
             /// always treated as unattended.
             public var attended: Bool
+            /// An `otpauth://` URI the user just gave, to save in `keychain`
+            /// for the profile before logging in. The extension gets it this
+            /// way, like the password; the helper build saves it directly.
+            public var oneTimePasswordURI: String?
 
             public init(
                 profile: Profile, password: String?, diagnostics: DiagnosticsSettings = DiagnosticsSettings(),
                 diagnosticsDirectory: URL = DiagnosticsSettings.systemDirectory, keychain: KeychainStore,
-                pinInterface: Bool = false, attended: Bool = true
+                pinInterface: Bool = false, attended: Bool = true, oneTimePasswordURI: String? = nil
             ) {
                 self.profile = profile
                 self.password = password
+                self.oneTimePasswordURI = oneTimePasswordURI
                 self.diagnostics = diagnostics
                 self.diagnosticsDirectory = diagnosticsDirectory
                 self.keychain = keychain
@@ -176,6 +181,9 @@
             if let pw = configuration.password {
                 keychain.set(Self.passwordAccount(profile), profile.savePassword ? Data(pw.utf8) : nil)
             }
+            if let uri = configuration.oneTimePasswordURI {
+                try OneTimeCodes.save(uri, account: OneTimeCodes.account(profile), in: keychain)
+            }
             let password = password
             let clock = ContinuousSessionClock()
             var client = ClientInfo(
@@ -253,7 +261,10 @@
             }
 
             var policy = SessionPolicy()
-            policy.canReauthenticate = password != nil && (profile.secondFactor != nil || askSecondFactor != nil)
+            // A one-time code bothers nobody, so it can answer a re-auth too.
+            policy.canReauthenticate =
+                password != nil
+                && (profile.secondFactor != nil || profile.oneTimePassword == true || askSecondFactor != nil)
 
             let clientInfo = client
             let interval = hipInterval
@@ -393,14 +404,22 @@
             )
         }
 
-        /// Answers the login's prompts from the profile, the password, and (for
-        /// a profile that asks each time, or a login nobody started) the user,
-        /// through `askSecondFactor`.
+        /// Answers the login's prompts from the profile, the password, the
+        /// saved authenticator secret, and (for a profile that asks each time,
+        /// or a login nobody started) the user, through `askSecondFactor`.
         func credentials(password: String, attended: Bool) -> ControllerCredentials {
-            ControllerCredentials(
-                username: configuration.profile.username, password: password,
-                secondFactor: configuration.profile.secondFactor, attended: attended, ask: askSecondFactor,
-                onEvent: onEvent)
+            let profile = configuration.profile
+            var oneTimeCode: (@Sendable () async throws -> String)?
+            if profile.oneTimePassword == true {
+                let account = OneTimeCodes.account(profile)
+                oneTimeCode = { [keychain = configuration.keychain] in
+                    try await OneTimeCodes.shared.code(account: account, in: keychain)
+                }
+            }
+            return ControllerCredentials(
+                username: profile.username, password: password,
+                secondFactor: profile.secondFactor, attended: attended, oneTimeCode: oneTimeCode,
+                ask: askSecondFactor, onEvent: onEvent)
         }
     }
 
@@ -411,6 +430,9 @@
         /// False: don't answer a challenge from `secondFactor` (that would
         /// send a push nobody may be there to approve); ask, or need the user.
         var attended = true
+        /// Makes a code from the saved authenticator secret. Used attended or
+        /// not: it sends nobody a push.
+        var oneTimeCode: (@Sendable () async throws -> String)?
         var ask: (@Sendable (String) async throws -> String)?
         var onEvent: @Sendable (TunnelController.Event) -> Void
 
@@ -423,6 +445,10 @@
             case .password(_, _, _, true):
                 throw GPError.badCredentials("the gateway rejected the username or password")
             case .challenge(let message):
+                if let oneTimeCode {
+                    onEvent(.authenticating)
+                    return try await oneTimeCode()
+                }
                 if let secondFactor, attended {
                     if Self.isPush(secondFactor) { onEvent(.waitingForPush) }
                     return secondFactor

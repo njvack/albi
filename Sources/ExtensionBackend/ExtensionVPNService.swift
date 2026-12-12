@@ -1,7 +1,9 @@
 #if canImport(SwiftUI)
     import AlbiApp
+    import AlbiConstants
     import Diagnostics
     import Foundation
+    import GPCore
     import GPMac
     import NetworkExtension
     import SystemExtensions
@@ -18,6 +20,12 @@
         /// Remembers which profiles the extension holds a password for: the app
         /// can't read the extension's keychain.
         private let defaults: UserDefaults
+        /// An authenticator secret the user added, held in the app's login
+        /// keychain until the next connect hands it to the extension, which
+        /// keeps it (and an HOTP counter) in the System keychain. The app
+        /// can't read that keychain, so `defaults` remembers which profiles
+        /// have one.
+        private let pendingSecrets: KeychainStore
 
         private var managers: [NETunnelProviderManager] = []
         private let status = StatusBroadcaster()
@@ -35,13 +43,18 @@
 
         static let idKey = "albi.id"
         static let savedPasswordsKey = "savedPasswords"
+        static let oneTimePasswordsKey = "oneTimePasswords"
         static let diagnosticsKey = "diagnostics"
 
-        public init(tunnelBundleID: String? = nil, defaults: UserDefaults = .standard) {
+        public init(
+            tunnelBundleID: String? = nil, defaults: UserDefaults = .standard,
+            pendingSecrets: KeychainStore = KeychainStore(service: AlbiIDs.extensionAppKeychainService)
+        ) {
             self.tunnelBundleID =
                 tunnelBundleID
                 ?? Bundle.main.object(forInfoDictionaryKey: "AlbiTunnelBundleIdentifier") as? String ?? ""
             self.defaults = defaults
+            self.pendingSecrets = pendingSecrets
             super.init()
         }
 
@@ -92,10 +105,46 @@
             try await m.removeFromPreferences()
             managers.removeAll { $0 === m }
             forgetPassword(id)
+            pendingSecrets.set(Self.pendingAccount(id), nil)
+            oneTimePasswords = oneTimePasswords.filter { !$0.hasPrefix(id.uuidString + " ") }
         }
 
         public func hasSavedPassword(for id: VPNProfile.ID) async -> Bool {
             savedPasswords.contains(id.uuidString)
+        }
+
+        /// True once the extension has, or will get at the next connect, a
+        /// secret for the profile's current username and server: the
+        /// extension keeps it under those.
+        public func hasOneTimePassword(for id: VPNProfile.ID) async -> Bool {
+            guard let p = manager(for: id).flatMap(Self.profile) else { return false }
+            return oneTimePasswords.contains(Self.oneTimePasswordTag(id, p))
+        }
+
+        /// Holds the URI until the next connect. Removing one only stops the
+        /// app handing it over: the extension's copy stays in the System
+        /// keychain, unused while the profile doesn't use one-time codes,
+        /// until a new one replaces it.
+        public func setOneTimePassword(_ uri: String?, for id: VPNProfile.ID) async throws {
+            guard let p = manager(for: id).flatMap(Self.profile) else { throw Failure("No such profile.") }
+            let tag = Self.oneTimePasswordTag(id, p)
+            oneTimePasswords = oneTimePasswords.filter { !$0.hasPrefix(id.uuidString + " ") }
+            guard let uri else {
+                pendingSecrets.set(Self.pendingAccount(id), nil)
+                return
+            }
+            try OneTimeCodes.save(uri, account: Self.pendingAccount(id), in: pendingSecrets)
+            oneTimePasswords.insert(tag)
+        }
+
+        static func pendingAccount(_ id: VPNProfile.ID) -> String { "otp-pending:\(id.uuidString)" }
+        static func oneTimePasswordTag(_ id: VPNProfile.ID, _ p: Profile) -> String {
+            "\(id.uuidString) \(OneTimeCodes.account(p))"
+        }
+
+        private var oneTimePasswords: Set<String> {
+            get { Set(defaults.stringArray(forKey: Self.oneTimePasswordsKey) ?? []) }
+            set { defaults.set(Array(newValue), forKey: Self.oneTimePasswordsKey) }
         }
 
         // MARK: Tunnel
@@ -112,6 +161,8 @@
             }
             var options: [String: NSObject] = [:]
             if let password { options["password"] = password as NSString }
+            let pendingSecret = pendingSecrets.get(Self.pendingAccount(id))
+            if let pendingSecret { options["otpURI"] = String(decoding: pendingSecret, as: UTF8.self) as NSString }
             stopRequested = false
             lastReported = .authenticating
             status.send(TunnelStatus(profileID: id, state: .authenticating))
@@ -122,6 +173,8 @@
                 throw error
             }
             if password != nil, profile.savePassword { rememberPassword(id) }
+            // The extension saves it before logging in.
+            if pendingSecret != nil { pendingSecrets.set(Self.pendingAccount(id), nil) }
             startPolling()
         }
 

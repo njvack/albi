@@ -14,6 +14,12 @@
         func delete(_ id: VPNProfile.ID) async throws
         /// Whether the extension holds a saved password for this profile.
         func hasSavedPassword(for id: VPNProfile.ID) async -> Bool
+        /// Whether an authenticator secret is saved for this profile.
+        func hasOneTimePassword(for id: VPNProfile.ID) async -> Bool
+        /// Saves an `otpauth://` URI for the profile, kept next to its
+        /// password, or removes it when nil. Throws `OTPError` for a URI
+        /// Albi can't use.
+        func setOneTimePassword(_ uri: String?, for id: VPNProfile.ID) async throws
 
         /// Starts the tunnel. With `password` nil the extension uses its saved one.
         func connect(_ id: VPNProfile.ID, password: String?) async throws

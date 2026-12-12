@@ -1,6 +1,7 @@
 #if canImport(SwiftUI)
     import Diagnostics
     import Foundation
+    import GPCore
     import GPMac
 
     /// A pretend tunnel for previews, the demo build and tests. It walks through
@@ -12,6 +13,8 @@
     public final class MockVPNService: VPNService {
         public var profiles: [VPNProfile]
         public var savedPasswords: Set<VPNProfile.ID> = []
+        /// Saved `otpauth://` URIs.
+        public var oneTimePasswords: [VPNProfile.ID: String] = [:]
         public var setup: SetupStatus
         public var step: Duration
         public var diagnostics = DiagnosticsSettings()
@@ -66,6 +69,13 @@
         }
 
         public func hasSavedPassword(for id: VPNProfile.ID) async -> Bool { savedPasswords.contains(id) }
+
+        public func hasOneTimePassword(for id: VPNProfile.ID) async -> Bool { oneTimePasswords[id] != nil }
+
+        public func setOneTimePassword(_ uri: String?, for id: VPNProfile.ID) async throws {
+            if let uri { _ = try OneTimePassword(uri: uri) }
+            oneTimePasswords[id] = uri
+        }
 
         // MARK: Tunnel
 
@@ -136,6 +146,14 @@
                 s.state = .waitingForPush
                 status.send(s)
                 guard await pause(times: 3) else { return }
+            case .oneTimePassword:
+                guard oneTimePasswords[profile.id] != nil else {
+                    status.send(
+                        TunnelStatus(
+                            profileID: profile.id,
+                            state: .needsLogin(reason: "No authenticator secret is saved for this profile.")))
+                    return
+                }
             case .askEachTime:
                 s.state = .needsSecondFactor(prompt: "Enter the code from your authenticator app.")
                 status.send(s)

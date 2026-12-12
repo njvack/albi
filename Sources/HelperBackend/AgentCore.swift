@@ -87,6 +87,10 @@
                 {
                     keychain.set(TunnelController.passwordAccount(old), nil)
                 }
+                // The authenticator secret isn't sent anywhere, only codes
+                // from it, so it follows the profile.
+                OneTimeCodes.move(
+                    from: OneTimeCodes.account(old), to: OneTimeCodes.account(p.profile), in: keychain)
                 stored.profiles[i] = p
             } else {
                 stored.profiles.append(p)
@@ -97,6 +101,7 @@
         func delete(_ id: UUID) throws {
             if let p = stored.profiles.first(where: { $0.id == id }) {
                 keychain.set(TunnelController.passwordAccount(p.profile), nil)
+                keychain.set(OneTimeCodes.account(p.profile), nil)
                 CookieStore(store: keychain, username: p.profile.username, server: p.profile.server).remove()
             }
             stored.profiles.removeAll { $0.id == id }
@@ -111,6 +116,21 @@
             if p.savePassword, keychain.get(TunnelController.passwordAccount(p)) != nil { return true }
             return CookieStore(store: keychain, username: p.username, server: p.server)
                 .load(mode: p.mode, clearedAt: p.cookiesClearedAt) != nil
+        }
+
+        func hasOneTimePassword(_ id: UUID) -> Bool {
+            guard let p = stored.profiles.first(where: { $0.id == id })?.profile else { return false }
+            return keychain.get(OneTimeCodes.account(p)) != nil
+        }
+
+        /// Saves the authenticator secret in the login keychain, next to the
+        /// password. The item stays on this Mac: an HOTP counter shared with
+        /// another device would get reused.
+        func setOneTimePassword(_ uri: String?, for id: UUID) throws {
+            guard let p = stored.profiles.first(where: { $0.id == id })?.profile else {
+                throw AgentError("No such profile.")
+            }
+            try OneTimeCodes.save(uri, account: OneTimeCodes.account(p), in: keychain)
         }
 
         func diagnostics() -> DiagnosticsSettings { stored.diagnostics }

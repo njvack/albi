@@ -58,6 +58,29 @@
             #expect(!p.canReconnectUnattended)
         }
 
+        @Test func oneTimePasswordMapsOntoProfile() {
+            var p = VPNProfile(name: "Work", settings: Profile(server: "vpn.example.edu", username: "nate"))
+            p.secondFactor = .oneTimePassword
+            #expect(p.settings.oneTimePassword == true)
+            #expect(p.settings.secondFactor == nil)
+            #expect(p.secondFactor == .oneTimePassword)
+            #expect(p.canReconnectUnattended)
+            p.secondFactor = .fixed("1")
+            #expect(p.settings.oneTimePassword == nil)
+            #expect(p.secondFactor == .fixed("1"))
+        }
+
+        @Test func savingAnAuthenticatorSecret() async {
+            let p = VPNProfile(name: "Work", settings: Profile(server: "vpn.example.edu", username: "nate"))
+            let service = MockVPNService(profiles: [p], step: .zero)
+            let model = AppModel(service: service, defaults: freshDefaults())
+            #expect(
+                await model.setOneTimePassword("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", for: p.id)?.contains("bare") == true)
+            #expect(!(await model.hasOneTimePassword(p.id)))
+            #expect(await model.setOneTimePassword("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP", for: p.id) == nil)
+            #expect(await model.hasOneTimePassword(p.id))
+        }
+
         @Test func addingAndDeletingProfiles() async {
             let service = MockVPNService(step: .zero)
             let model = await makeModel(service)

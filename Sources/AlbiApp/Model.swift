@@ -15,13 +15,21 @@
             self.settings = settings
         }
 
-        /// The profile's second-factor setting, over `Profile.secondFactor`.
+        /// The profile's second-factor setting, over `Profile.secondFactor`
+        /// and `Profile.oneTimePassword`.
         public var secondFactor: SecondFactor {
-            get { settings.secondFactor.map(SecondFactor.fixed) ?? .askEachTime }
+            get {
+                if settings.oneTimePassword == true { return .oneTimePassword }
+                return settings.secondFactor.map(SecondFactor.fixed) ?? .askEachTime
+            }
             set {
+                settings.oneTimePassword = nil
                 switch newValue {
                 case .askEachTime: settings.secondFactor = nil
                 case .fixed(let answer): settings.secondFactor = answer
+                case .oneTimePassword:
+                    settings.secondFactor = nil
+                    settings.oneTimePassword = true
                 }
             }
         }
@@ -55,6 +63,8 @@
         case askEachTime
         /// Always send this answer; "1" asks for a push.
         case fixed(String)
+        /// Make a code from the authenticator secret saved for the profile.
+        case oneTimePassword
     }
 
     /// How the tunnel carries packets.

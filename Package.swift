@@ -79,7 +79,7 @@ let package = Package(
         // VPNService protocol, plus MockVPNService. Shared by both builds of
         // the app; nothing here knows which backend runs the tunnel. macOS
         // only: wrapped in #if canImport(SwiftUI), so it is empty on Linux.
-        .target(name: "AlbiApp", dependencies: ["AlbiConstants", "GPMac", "Diagnostics"]),
+        .target(name: "AlbiApp", dependencies: ["AlbiConstants", "GPCore", "GPMac", "Diagnostics"]),
         .testTarget(name: "AlbiAppTests", dependencies: ["AlbiApp", "GPMac", "Diagnostics"]),
 
         // The helper backend: the VPN session, run in the app as the user,
@@ -92,7 +92,8 @@ let package = Package(
         // the packet tunnel system extension (provider messages for status,
         // HIP and second-factor codes). ExtensionApp in Apps/ uses it.
         // macOS only.
-        .target(name: "ExtensionBackend", dependencies: ["AlbiApp", "GPMac", "Diagnostics"]),
+        .target(
+            name: "ExtensionBackend", dependencies: ["AlbiApp", "AlbiConstants", "GPCore", "GPMac", "Diagnostics"]),
 
         // Root-helper probe: makes a utun, routes and temporary DNS keys
         // and checks they vanish when the process dies; also registers a

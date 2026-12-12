@@ -34,6 +34,7 @@
         var user: String?
         var pins: [String] = []
         var secondFactor: String?
+        var totpStdin = false
         var hipWrapper: String?
         var ping: String?
         var duration: Double?
@@ -64,7 +65,9 @@
                                      --gateway address if given, else SERVER. One second-factor
                                      prompt instead of two when both ask.
               --pin PIN              accept only this certificate (pin-sha256:BASE64); repeatable
-              --second-factor ANSWER answer to the challenge (else read from stdin)
+              --second-factor ANSWER answer to the challenge (else read from stdin; see below)
+              --totp-stdin           the stdin line after the password is an otpauth://totp/ URI: make
+                                     a fresh code at each challenge, --reauth included (HOTP is refused)
               --hip-wrapper PATH     run PATH as an openconnect --csd-wrapper for HIP reports
               --ping ADDR            ping ADDR through the tunnel once a second
               --duration SECONDS     stop (and log out) after this long
@@ -90,7 +93,10 @@
               -v, --verbose          also log connection phases, HIP report generation and cookie saves
               --journal PATH         with --tun: excluded-route journal
                                      (default \(AlbiPaths.helperJournal))
-            The password is read from the first line of stdin.
+            stdin, one line each, read when needed: the username (without --user), the
+            password, then for each second-factor challenge its answer (a push's "1", or a
+            code from elsewhere, such as `op item get ITEM --otp`). With --totp-stdin, one
+            otpauth://totp/ URI instead of the answers; albi-cli keeps it in memory only.
             """
 
         static func parse(_ args: [String]) -> Options {
@@ -126,6 +132,7 @@
                 case "--gateway-only": o.gatewayOnly = true
                 case "--pin", "--servercert": o.pins.append(value(a))
                 case "--second-factor": o.secondFactor = value(a)
+                case "--totp-stdin": o.totpStdin = true
                 case "--hip-wrapper", "--csd-wrapper": o.hipWrapper = value(a)
                 case "--ping": o.ping = value(a)
                 case "--duration": o.duration = Double(value(a))
@@ -160,6 +167,9 @@
             guard positional.count == 1 else { fail(usage) }
             o.server = positional[0]
             if o.tun && o.ping != nil { fail("--ping is for the userspace tunnel; with --tun, use ping(8)") }
+            if o.totpStdin && o.secondFactor != nil {
+                fail("--totp-stdin and --second-factor both answer the challenge")
+            }
             o.policy.canReauthenticate = o.reauth
             if o.gatewayOnly {
                 let gw = o.gateway ?? o.server
@@ -204,16 +214,20 @@
     }
 
     /// Answers prompts from stdin and the command line, and remembers the
-    /// password so `--reauth` can log in again without asking.
+    /// password (and a --totp-stdin URI) so `--reauth` can log in again
+    /// without asking.
     final class CLICredentials: CredentialProvider, @unchecked Sendable {
         private let lock = NSLock()
         let user: String?
         let secondFactor: String?
+        let totpStdin: Bool
         private(set) var password: String?
+        private var totp: TOTPGenerator?
 
-        init(user: String?, secondFactor: String?) {
+        init(user: String?, secondFactor: String?, totpStdin: Bool = false) {
             self.user = user
             self.secondFactor = secondFactor
+            self.totpStdin = totpStdin
         }
 
         func answer(_ prompt: CredentialPrompt) async throws -> String {
@@ -229,7 +243,60 @@
             case .challenge(let msg):
                 say("challenge: \(msg)")
                 if let secondFactor { return secondFactor }
+                if totpStdin { return try await totpCode() }
                 return try line("challenge answer")
+            }
+        }
+
+        /// A fresh code from the --totp-stdin URI, read from stdin the first time.
+        func totpCode() async throws -> String {
+            var g = lock.withLock { totp }
+            if g == nil {
+                g = try Self.generator(line("otpauth URI"))
+                lock.withLock { totp = g }
+            }
+            return try await g!.next()
+        }
+
+        static func generator(_ uri: String) throws -> TOTPGenerator {
+            let otp: OneTimePassword
+            do {
+                otp = try OneTimePassword(uri: uri)
+            } catch {
+                throw GPError.badCredentials("--totp-stdin: \(error)")
+            }
+            guard otp.kind == .totp else {
+                throw GPError.badCredentials(
+                    "--totp-stdin takes a TOTP URI, and this one is HOTP. albi-cli keeps nothing between runs, so it can't keep an HOTP counter: make the codes elsewhere and pass each one on stdin instead."
+                )
+            }
+            return TOTPGenerator(otp, now: { Date().timeIntervalSince1970 })
+        }
+
+        /// Answers for `--reauth`: the saved username and password, and the
+        /// fixed answer or a fresh TOTP code. Anything else needs the user.
+        var reauth: (any CredentialProvider)? {
+            lock.withLock {
+                guard let user, let password else { return nil }
+                if totp != nil { return ReauthCredentials(user: user, password: password, credentials: self) }
+                return StoredCredentials(username: user, password: password, secondFactor: secondFactor)
+            }
+        }
+
+        struct ReauthCredentials: CredentialProvider {
+            var user: String
+            var password: String
+            var credentials: CLICredentials
+
+            func answer(_ prompt: CredentialPrompt) async throws -> String {
+                switch prompt {
+                case .username: return user
+                case .password(_, _, _, false): return password
+                case .challenge(let msg):
+                    say("challenge: \(msg)")
+                    return try await credentials.totpCode()
+                default: throw StoredCredentials.NeedsUser()
+                }
             }
         }
 
@@ -239,12 +306,6 @@
             return l
         }
 
-        var stored: StoredCredentials? {
-            lock.withLock {
-                guard let user, let password else { return nil }
-                return StoredCredentials(username: user, password: password, secondFactor: secondFactor)
-            }
-        }
     }
 
     /// A userspace TunnelHost: prints settings and state, and checks ping replies.
@@ -297,9 +358,11 @@
         }
 
         func reauthenticate() async throws -> AuthCookie {
-            guard options.reauth, let stored = credentials.stored else { throw StoredCredentials.NeedsUser() }
+            guard options.reauth, let stored = credentials.reauth, let user = credentials.user else {
+                throw StoredCredentials.NeedsUser()
+            }
             let login = Login(
-                transport: connector, credentials: stored, client: client, username: stored.username,
+                transport: connector, credentials: stored, client: client, username: user,
                 chooseGateway: options.chooseGateway)
             let r = try await login.run(options.target(options.server))
             say("logged in again")
@@ -418,7 +481,8 @@
         address: { utunHost?.dialAddress(for: $0) })
     let connector: any GatewayConnector =
         diagnostics.map { RecordingConnector(base, recorder: $0.recorder, clock: clock) } ?? base
-    let credentials = CLICredentials(user: options.user, secondFactor: options.secondFactor)
+    let credentials = CLICredentials(
+        user: options.user, secondFactor: options.secondFactor, totpStdin: options.totpStdin)
     let cliHost = CLIHost(options: options, connector: connector, credentials: credentials)
     var client = cliHost.client
     if options.tun {
@@ -455,7 +519,7 @@
     utunHost?.addGatewayHost(splitHostPort(login.gateway).0)
     client.adopt(version: login.portal?.version)
     diagnostics?.updateSecrets {
-        $0.password = credentials.stored?.password
+        $0.password = credentials.password
         $0.cookies.append(login.cookie)
         $0.servers.append(login.gateway)
     }

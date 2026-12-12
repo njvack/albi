@@ -131,6 +131,24 @@ printf 'test\n' | swift run albi-cli connect 127.0.0.1:8443 --user test --pin pi
 
 `albi-cli connect` also works against a real portal: drop `--pin` to use the system trust store, and add `--hip-wrapper /path/to/hipreport` if the gateway wants HIP reports. It never touches routes or DNS; it only proves login, HIP and the tunnel. If the portal and the gateway both ask for a second factor, `--gateway-only` logs in straight to the gateway (SERVER, or the `--gateway` address) so you answer once.
 
+### Second factor from stdin
+
+albi-cli reads stdin one line at a time, when it needs each: the username (unless `--user`), the password, then the answer to each second-factor challenge (unless `--second-factor`). So a code can come from anything that prints one, with nothing in argv or shell history:
+
+```sh
+{ op read "op://Vault/VPN/password"; op item get VPN --otp; } | albi-cli connect vpn.example.edu --user "$USER"
+```
+
+A code made up front can't answer a `--reauth` hours later, or a portal and a gateway that both challenge. For TOTP, `--totp-stdin` takes the line after the password as an `otpauth://totp/...` URI instead, keeps it in memory for the run, and makes a fresh code at each challenge (waiting for the next 30-second step rather than sending one twice, or one about to expire):
+
+```sh
+{ op read "op://Vault/VPN/password"; op read "op://Vault/VPN/one-time password"; } | albi-cli connect vpn.example.edu --user "$USER" --totp-stdin --reauth
+```
+
+`op read` on a 1Password one-time password field gives its `otpauth://` URI; with `?attribute=otp` it gives the current code instead.
+
+Missing URI parameters take the defaults (SHA1, 6 digits, 30 s). A bare base32 secret is refused: give the whole URI. An `otpauth://hotp/...` URI is refused too: albi-cli keeps nothing between runs, so it has nowhere to keep the counter, and a counter that isn't saved gets reused. For HOTP, make the codes elsewhere and send each one on stdin. albi-cli never stores OTP secrets and doesn't read the app's keychain.
+
 ## Capturing a real gateway as fixtures
 
 `gp-capture` records one session with your real portal and gateway, so tests can use what the gateway actually sends and we can read its timers (lifetime, rekey, idle), whether ESP works, and how it handles HIP. It runs openconnect, which already works against the gateway, so no albi code talks to it:
@@ -214,6 +232,12 @@ Then click Approve… in the setup window, turn Albi on under System Settings �
 - `/Applications/Albi.app/Contents/MacOS/albi-helper status` prints the running helper's build and what it has set up.
 - Logs: `log stream --predicate 'subsystem == "com.github.njvack.albi"' --level info`.
 - `sudo launchctl print system/com.github.njvack.albi.helper.daemon` shows launchd's view of it.
+
+### One-time codes
+
+A profile's second factor can be a push or another fixed answer, a code you type each time, or a code Albi makes from an authenticator secret: Settings › Profiles › Second factor › "Make a code from an authenticator secret", then Add…. Paste the `otpauth://` URI, choose Scan QR Code in a Window… (the system's window picker captures one frame of the window you pick, with no Screen Recording permission, and Vision reads the QR code from it), or drop or paste an image of the code. The URI is the whole configuration: TOTP or HOTP, algorithm, digits, period and counter, with the defaults (SHA1, 6 digits, 30 s, counter 0) for anything missing. A bare base32 secret is refused. Duo activation links aren't read directly; turn one into a URI first.
+
+The URI is a keychain item next to the profile's password, with the same access rules, kept on this Mac only. The tunnel makes each code when the gateway asks, including for an unattended re-auth, since a code bothers nobody. TOTP codes are never sent twice in one 30-second step (the portal and the gateway can both ask), and a step about to end is skipped. For HOTP the counter is saved, plus one, before a code is made, so a crash can skip a code but never reuse one. An HOTP secret should belong to one device: register a separate one for each Mac or phone, since two devices counting from the same secret reuse codes the server rejects. In the extension build, the app holds a new secret in your login keychain until the next connect hands it to the extension, which keeps it in the System keychain.
 
 Launched with `-demo YES` (`open Albi.app --args -demo YES`), the app runs against `MockVPNService` instead, with a Demo submenu that drops the connection or fails a HIP check. In the demo, Work has a saved password and sends a push; Lab asks for a password and a code, and rejects the password `wrong` and the code `000000`.
 

@@ -55,7 +55,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             DiagnosticsSettings(providerConfiguration: proto.providerConfiguration) ?? DiagnosticsSettings()
         let config = TunnelController.Configuration(
             profile: profile, password: options?["password"] as? String,
-            diagnostics: diagSettings, keychain: keychain)
+            diagnostics: diagSettings, keychain: keychain, oneTimePasswordURI: options?["otpURI"] as? String)
         let controller = TunnelController(
             config,
             hipReport: { [hip, bundledHIP] ctx in
