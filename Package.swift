@@ -23,7 +23,10 @@ let package = Package(
         .executable(name: "albi-helper", targets: ["albi-helper"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/dduan/TOMLDecoder", from: "0.4.5")
+        .package(url: "https://github.com/dduan/TOMLDecoder", from: "0.4.5"),
+        // HMAC-SHA1/256/512 for one-time codes: CryptoKit on Apple platforms,
+        // BoringSSL on Linux.
+        .package(url: "https://github.com/apple/swift-crypto", from: "5.2.0"),
     ],
     targets: [
         // Paths and identifiers every process must agree on: AlbiPaths and
@@ -46,8 +49,12 @@ let package = Package(
 
         // The GlobalProtect client core: protocol requests and parsing, GPST
         // framing, the session state machine and its runner. No Apple-only
-        // APIs and no Foundation, so it builds and tests on Linux.
-        .target(name: "GPCore", dependencies: ["AlbiConstants"]),
+        // APIs, so it builds and tests on Linux. One-time codes use
+        // swift-crypto (CryptoKit on Apple platforms) for HMAC.
+        .target(
+            name: "GPCore",
+            dependencies: ["AlbiConstants", .product(name: "Crypto", package: "swift-crypto")]
+        ),
         .testTarget(name: "GPCoreTests", dependencies: ["GPCore"], exclude: ["Fixtures"]),
 
         // The macOS I/O layer: URLSession, NWConnection, NWPathMonitor and
@@ -79,7 +86,7 @@ let package = Package(
         // VPNService protocol, plus MockVPNService. Shared by both builds of
         // the app; nothing here knows which backend runs the tunnel. macOS
         // only: wrapped in #if canImport(SwiftUI), so it is empty on Linux.
-        .target(name: "AlbiApp", dependencies: ["AlbiConstants", "GPMac", "Diagnostics"]),
+        .target(name: "AlbiApp", dependencies: ["AlbiConstants", "GPCore", "GPMac", "Diagnostics"]),
         .testTarget(name: "AlbiAppTests", dependencies: ["AlbiApp", "GPMac", "Diagnostics"]),
 
         // The helper backend: the VPN session, run in the app as the user,
@@ -92,7 +99,8 @@ let package = Package(
         // the packet tunnel system extension (provider messages for status,
         // HIP and second-factor codes). ExtensionApp in Apps/ uses it.
         // macOS only.
-        .target(name: "ExtensionBackend", dependencies: ["AlbiApp", "GPMac", "Diagnostics"]),
+        .target(
+            name: "ExtensionBackend", dependencies: ["AlbiApp", "AlbiConstants", "GPCore", "GPMac", "Diagnostics"]),
 
         // Root-helper probe: makes a utun, routes and temporary DNS keys
         // and checks they vanish when the process dies; also registers a
@@ -112,7 +120,7 @@ let package = Package(
 )
 
 // Compiler warnings fail the build, for every target here, in `swift build`
-// and in Xcode alike. SwiftPM leaves TOMLDecoder's warnings alone.
+// and in Xcode alike. SwiftPM leaves dependencies' warnings alone.
 for target in package.targets {
     target.swiftSettings = (target.swiftSettings ?? []) + [.treatAllWarnings(as: .error)]
 }

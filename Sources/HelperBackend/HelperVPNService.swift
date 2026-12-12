@@ -70,6 +70,14 @@
             await core.canConnectWithoutPassword(id)
         }
 
+        public func hasOneTimePassword(for id: VPNProfile.ID) async -> Bool {
+            await core.hasOneTimePassword(id)
+        }
+
+        public func setOneTimePassword(_ uri: String?, for id: VPNProfile.ID) async throws {
+            try await core.setOneTimePassword(uri, for: id)
+        }
+
         // MARK: Tunnel
 
         public func connect(_ id: VPNProfile.ID, password: String?) async throws {

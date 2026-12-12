@@ -1,6 +1,7 @@
 #if canImport(SwiftUI)
     import Diagnostics
     import Foundation
+    import GPCore
     import GPMac
     import Observation
 
@@ -284,6 +285,24 @@
                 }
             } catch {
                 lastError = "Couldn't save \(profile.name): \(error.localizedDescription)"
+            }
+        }
+
+        /// Whether an authenticator secret is saved for the profile.
+        public func hasOneTimePassword(_ id: VPNProfile.ID) async -> Bool {
+            await service.hasOneTimePassword(for: id)
+        }
+
+        /// Saves an `otpauth://` URI for the profile, or removes it when nil.
+        /// Returns the reason it couldn't, for the setup sheet.
+        public func setOneTimePassword(_ uri: String?, for id: VPNProfile.ID) async -> String? {
+            do {
+                try await service.setOneTimePassword(uri, for: id)
+                return nil
+            } catch let e as OTPError {
+                return e.description
+            } catch {
+                return error.localizedDescription
             }
         }
 

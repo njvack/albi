@@ -27,4 +27,8 @@ public enum AlbiIDs {
     public static let helperKeychainService = "com.github.njvack.albi.helper"
     /// Keychain service for credentials the tunnel extension keeps.
     public static let tunnelKeychainService = "com.github.njvack.albi.tunnel"
+    /// Keychain service for what the extension build's app holds for the
+    /// extension until the next connect hands it over: an authenticator
+    /// secret the user just added. In the user's login keychain.
+    public static let extensionAppKeychainService = "com.github.njvack.albi.app"
 }
