@@ -23,7 +23,10 @@ let package = Package(
         .executable(name: "albi-helper", targets: ["albi-helper"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/dduan/TOMLDecoder", from: "0.4.5")
+        .package(url: "https://github.com/dduan/TOMLDecoder", from: "0.4.5"),
+        // HMAC-SHA1/256/512 for one-time codes: CryptoKit on Apple platforms,
+        // BoringSSL on Linux.
+        .package(url: "https://github.com/apple/swift-crypto", from: "5.2.0"),
     ],
     targets: [
         // Paths and identifiers every process must agree on: AlbiPaths and
@@ -46,8 +49,12 @@ let package = Package(
 
         // The GlobalProtect client core: protocol requests and parsing, GPST
         // framing, the session state machine and its runner. No Apple-only
-        // APIs and no Foundation, so it builds and tests on Linux.
-        .target(name: "GPCore", dependencies: ["AlbiConstants"]),
+        // APIs, so it builds and tests on Linux. One-time codes use
+        // swift-crypto (CryptoKit on Apple platforms) for HMAC.
+        .target(
+            name: "GPCore",
+            dependencies: ["AlbiConstants", .product(name: "Crypto", package: "swift-crypto")]
+        ),
         .testTarget(name: "GPCoreTests", dependencies: ["GPCore"], exclude: ["Fixtures"]),
 
         // The macOS I/O layer: URLSession, NWConnection, NWPathMonitor and
@@ -113,7 +120,7 @@ let package = Package(
 )
 
 // Compiler warnings fail the build, for every target here, in `swift build`
-// and in Xcode alike. SwiftPM leaves TOMLDecoder's warnings alone.
+// and in Xcode alike. SwiftPM leaves dependencies' warnings alone.
 for target in package.targets {
     target.swiftSettings = (target.swiftSettings ?? []) + [.treatAllWarnings(as: .error)]
 }
