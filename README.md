@@ -90,7 +90,7 @@ category = "patch-management"      # some product present
 
 ## GPCore
 
-The client core has no Apple-only APIs and no Foundation; one-time codes take their HMAC from swift-crypto (CryptoKit on Apple platforms). The OS plugs in through three protocols in `Runner.swift`: `GatewayConnector` (HTTPS requests and a raw TLS stream), `TunnelHost` (network settings, packets, HIP report, saved credentials) and `SessionClock`.
+The client core has no Apple-only APIs and no Foundation; MD5 and the one-time codes' HMAC come from swift-crypto (CryptoKit on Apple platforms). The OS plugs in through three protocols in `Runner.swift`: `GatewayConnector` (HTTPS requests and a raw TLS stream), `TunnelHost` (network settings, packets, HIP report, saved credentials) and `SessionClock`.
 
 - `Login` runs prelogin, portal getconfig and gateway login, answering the second-factor challenge, and returns an `AuthCookie`.
 - `Session` is a pure state machine with an injectable clock. It reconnects with the same cookie on tunnel loss, dead peer, network change and wake, with capped backoff and no attempt limit; retries a failed HIP check on its own timer without touching the tunnel; rekeys when the gateway asks; and, with saved credentials, logs in again shortly before the cookie's lifetime ends. Only a rejected cookie ends a session.
