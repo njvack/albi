@@ -29,7 +29,7 @@
                     ForEach(LaunchBehavior.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 Text(
-                    "Restore last state connects if you were connected when Albi last quit or the Mac restarted, and stays disconnected if you chose Disconnect. With a saved login, a restart after updates comes back connected without asking."
+                    "Restore last state tries to connect if you were connected when Albi last quit or the Mac restarted, and stays disconnected if you chose Disconnect."
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -39,7 +39,7 @@
                 .disabled(!model.canLaunchAtLogin)
                 Toggle("Show notifications", isOn: $model.notificationsEnabled)
                 Text(
-                    "Albi notifies you to approve a push, when the VPN disconnects unexpectedly, when a HIP check stops meeting the policy, and when diagnostics saves a file."
+                    "Albi notifies you when it needs you to reconnect, or if it's saved a diagnostics file."
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -59,7 +59,7 @@
                     Text("Diagnostics")
                 } footer: {
                     Text(
-                        "When a dropped connection isn't back within a minute, Albi writes a redacted incident file you can attach to an issue. Changes take effect the next time you connect."
+                        "When a dropped connection isn't back within a minute, Albi writes an incident file (with sensitive information redacted) you can attach to an issue. Changes take effect the next time you connect."
                     )
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -297,14 +297,14 @@
 
         private var loginFooter: String {
             guard draft.canReconnectUnattended else {
-                return "Albi will ask you to log in again when the gateway's login expires."
+                return "Asks you to log in again when the gateway's login expires."
             }
             if draft.secondFactor == .oneTimePassword {
                 return
-                    "Albi answers the gateway with a code it makes itself, so it can log in again on its own when the gateway's login expires, even with nobody at the Mac."
+                    "Automatically generates a one-time code."
             }
             return
-                "Albi can log in again by itself when the gateway's login expires. An answer of 1 sends a push to your phone."
+                "Logs in again by itself when the gateway's login expires."
         }
 
         private var reportedVersion: Binding<String> {

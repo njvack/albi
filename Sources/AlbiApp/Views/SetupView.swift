@@ -64,7 +64,7 @@
         private func helperDetail(_ h: SetupStatus.Helper) -> String {
             switch h {
             case .notRegistered:
-                "Albi's tunnel runs in a small helper that macOS starts as root. It also lets HIP checks read settings only root can see. You allow it once."
+                "Albi's network tunnel runs in a small helper that macOS starts as root."
             case .awaitingApproval:
                 "Turn on Albi in System Settings › General › Login Items & Extensions, under Allow in the Background."
             case .registered: "Installed and running."
@@ -91,7 +91,7 @@
             SetupRow(
                 done: setup.vpnConfigurationAllowed,
                 title: "VPN configuration",
-                detail: "macOS asks once before Albi can add VPN configurations."
+                detail: "macOS asks to let Albi add VPN configurations."
             ) {
                 Button("Allow…") { Task { await model.allowVPNConfiguration() } }
                     .disabled(setup.systemExtension != .active)
