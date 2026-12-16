@@ -4,7 +4,8 @@ import Foundation
 import HIPCore
 
 // Root (the helper, or the tunnel extension) runs us to make a report; none
-// of the checks need it.
+// of the checks need it. Read the built-in checks first, while we still can.
+preloadBuiltinLibrary()
 dropRoot()
 
 let cli = CLI(
