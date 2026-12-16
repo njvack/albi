@@ -23,10 +23,7 @@ let package = Package(
         .executable(name: "albi-helper", targets: ["albi-helper"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/dduan/TOMLDecoder", from: "0.4.5"),
-        // HMAC-SHA1/256/512 for one-time codes: CryptoKit on Apple platforms,
-        // BoringSSL on Linux.
-        .package(url: "https://github.com/apple/swift-crypto", from: "5.2.0"),
+        .package(url: "https://github.com/dduan/TOMLDecoder", from: "0.4.5")
     ],
     targets: [
         // Paths and identifiers every process must agree on: AlbiPaths and
@@ -49,11 +46,11 @@ let package = Package(
 
         // The GlobalProtect client core: protocol requests and parsing, GPST
         // framing, the session state machine and its runner. No Apple-only
-        // APIs, so it builds and tests on Linux. One-time codes use
-        // swift-crypto (CryptoKit on Apple platforms) for HMAC.
+        // APIs, so it builds and tests on Linux. HMAC and MD5 come from
+        // CryptoKit on macOS and from swift-crypto (added below) on Linux.
         .target(
             name: "GPCore",
-            dependencies: ["AlbiConstants", .product(name: "Crypto", package: "swift-crypto")]
+            dependencies: ["AlbiConstants"]
         ),
         .testTarget(name: "GPCoreTests", dependencies: ["GPCore"], exclude: ["Fixtures"]),
 
@@ -118,6 +115,17 @@ let package = Package(
         ),
     ]
 )
+
+// swift-crypto is CryptoKit's API for Linux. On macOS GPCore imports
+// CryptoKit itself, so the Mac package graph, Package.resolved and the Xcode
+// project don't carry swift-crypto or swift-asn1 at all. Package.resolved is
+// the macOS one; Linux builds resolve swift-crypto on top of it.
+#if !canImport(Darwin)
+    package.dependencies.append(.package(url: "https://github.com/apple/swift-crypto", from: "5.2.0"))
+    for target in package.targets where target.name == "GPCore" {
+        target.dependencies.append(.product(name: "Crypto", package: "swift-crypto"))
+    }
+#endif
 
 // Compiler warnings fail the build, for every target here, in `swift build`
 // and in Xcode alike. SwiftPM leaves dependencies' warnings alone.
