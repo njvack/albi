@@ -1,7 +1,11 @@
-import Crypto
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
 
 /// The HMAC hashes one-time passwords use (RFC 4226, RFC 6238), from
-/// swift-crypto: CryptoKit on Apple platforms, BoringSSL on Linux.
+/// CryptoKit on macOS, swift-crypto on Linux.
 public enum OTPAlgorithm: String, CaseIterable, Equatable, Sendable {
     case sha1 = "SHA1"
     case sha256 = "SHA256"

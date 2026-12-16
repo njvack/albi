@@ -1,7 +1,11 @@
-import Crypto
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
 
 /// MD5, for the HIP "md5" token only (an identifier, not a security measure),
-/// from swift-crypto.
+/// from CryptoKit (swift-crypto on Linux).
 enum MD5 {
     static func hex(_ s: String) -> String {
         Insecure.MD5.hash(data: Array(s.utf8)).map { b in
