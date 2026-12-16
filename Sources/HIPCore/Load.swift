@@ -76,15 +76,11 @@ func loadSource(_ sys: System, _ src: Source) -> ([Check], [CheckError]) {
                 (rel, full, FileManager.default.contents(atPath: full).map { String(decoding: $0, as: UTF8.self) }))
         }
     } else {
-        switch builtinLibraryURL() {
+        switch preloadedBuiltins ?? readBuiltinLibrary() {
         case .failure(let e):
             return ([], [e])
-        case .success(let lib):
-            let rels = (FileManager.default.enumerator(atPath: lib.path)?.allObjects as? [String] ?? [])
-                .filter { $0.hasSuffix(".toml") }.sorted()
-            for rel in rels {
-                let text = FileManager.default.contents(atPath: lib.appendingPathComponent(rel).path)
-                    .map { String(decoding: $0, as: UTF8.self) }
+        case .success(let builtins):
+            for (rel, text) in builtins {
                 files.append((rel, "built-in:" + rel, text))
             }
         }
@@ -150,4 +146,29 @@ public func checkTrusted(_ sys: System, _ path: String) -> CheckError? {
         }
     }
     return check(path)
+}
+
+/// The built-in check files as (relative path, text), sorted by path.
+func readBuiltinLibrary() -> Result<[(String, String?)], CheckError> {
+    builtinLibraryURL().map { lib in
+        let rels = (FileManager.default.enumerator(atPath: lib.path)?.allObjects as? [String] ?? [])
+            .filter { $0.hasSuffix(".toml") }.sorted()
+        return rels.map { rel in
+            (
+                rel,
+                FileManager.default.contents(atPath: lib.appendingPathComponent(rel).path)
+                    .map { String(decoding: $0, as: UTF8.self) }
+            )
+        }
+    }
+}
+
+nonisolated(unsafe) private var preloadedBuiltins: Result<[(String, String?)], CheckError>?
+
+/// Reads the built-in check files now, for `loadChecks` to use later. Call
+/// it before `dropRoot`: hipreport may live where `nobody` can't read, such
+/// as a build under a home directory, and there Foundation can't even
+/// resolve Bundle.main once root is gone.
+public func preloadBuiltinLibrary() {
+    preloadedBuiltins = readBuiltinLibrary()
 }
