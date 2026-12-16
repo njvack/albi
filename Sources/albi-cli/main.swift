@@ -390,6 +390,15 @@
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
         p.environment = ProcessInfo.processInfo.environment.merging(env) { _, b in b }
+        // Under `sudo albi-cli --tun`, only the tunnel needs root: run the
+        // program as whoever ran sudo, as it would run without --tun.
+        if getuid() == 0, let uid = ProcessInfo.processInfo.environment["SUDO_UID"], UInt32(uid) != nil {
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+            p.arguments =
+                ["-n", "-u", "#\(uid)", "--", "/usr/bin/env"]
+                + env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+                + [path] + args
+        }
         let out = Pipe()
         p.standardOutput = out
         try p.run()
