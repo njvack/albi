@@ -395,6 +395,13 @@
         try p.run()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
+        if p.terminationReason == .uncaughtSignal {
+            // terminationStatus is then the signal number: a Swift runtime
+            // trap is 5 (SIGTRAP), which reads like an exit status 5.
+            let sig = p.terminationStatus
+            throw GPError.server(
+                "\(path) crashed with signal \(sig) (\(String(cString: strsignal(sig))))")
+        }
         guard p.terminationStatus == 0 else {
             throw GPError.server("\(path) exited with status \(p.terminationStatus)")
         }
