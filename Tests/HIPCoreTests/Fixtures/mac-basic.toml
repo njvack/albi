@@ -194,7 +194,6 @@ stdout = '''
 /sbin/launchd
 /usr/libexec/logd
 /Applications/QualysCloudAgent.app/Contents/MacOS/qualys-cloud-agent
-/Applications/QualysCloudAgent.app/Contents/MacOS/qualys-cep
 /Applications/Google Drive.app/Contents/MacOS/Google Drive
 '''
 
