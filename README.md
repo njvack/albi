@@ -20,7 +20,7 @@ This repository is one Swift package plus the Xcode project for the app. The app
 | `HelperBackend` | the helper build's `VPNService`: the session, run in the app, with albi-helper over XPC for the network; and its launch-at-login agent (macOS only) |
 | `ExtensionBackend` | the extension build's `VPNService` over NETunnelProviderManager and provider messages (macOS only) |
 | `albi-helper` | the root LaunchDaemon that opens the utun and sets its addresses, routes and DNS for the helper build, over XPC |
-| `Apps/` | Xcode project (XcodeGen): `Apps/Extension/` (app and tunnel extension), `Apps/Helper/` (app and launchd plists), `Apps/Shared/` (icon and glyphs) |
+| `Apps/` | Xcode project (XcodeGen): `Apps/Extension/` (app and tunnel extension), `Apps/Helper/` (app and launchd plists), `Apps/Shared/` (icon and glyphs), `Apps/SandboxProbe/` (a test app for HIP checks in the App Sandbox) |
 
 ## Build and test
 
@@ -81,6 +81,17 @@ equals = "encrypted"
 [[require]]
 category = "patch-management"      # some product present
 ```
+
+### In the App Sandbox
+
+A Mac App Store build would have to run its HIP checks inside the App Sandbox. `SandboxProbe` is a test app for finding out what that costs: it runs every check (the built-in library, `checks.d`, and any folder you add, such as `contrib/patch-management`) through a tracing `System` and lists every command, file read, stat and native query with what came of it: `ok`, `empty`, `partial`, `missing`, `denied` (EPERM, or a command that said "Operation not permitted") or `failed`. `SandboxProbeOpen` is the same app without the sandbox. Save a report from one, choose Compare with report… in the other, and the Compare tab lists each reported value and each call from both runs side by side. Copy summary puts the results on the clipboard without the host name or MAC addresses; a saved report has both.
+
+```sh
+cd Apps && xcodegen generate && open Albi.xcodeproj
+# run the SandboxProbeOpen scheme, Save report…; then run SandboxProbe and Compare with report…
+```
+
+Both sign ad hoc by default, like the helper build, so they need no paid team. Commands a check runs are children of the app and inherit its sandbox. `TracingSystem` and `compare(outside:inside:)` are in `HIPCore/Trace.swift`.
 
 ### Tests
 

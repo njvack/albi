@@ -253,3 +253,63 @@ targets:
         CODE_SIGN_IDENTITY: $(ALBI_HELPER_SIGN_IDENTITY)
         DEVELOPMENT_TEAM: $(ALBI_HELPER_TEAM)
         ENABLE_HARDENED_RUNTIME: YES
+  SandboxProbe:
+    # A test app, not part of Albi: runs every hipreport check inside the
+    # App Sandbox and shows what each command, file read and query gave,
+    # to see what a Mac App Store build could report by itself. Runs from
+    # Xcode with no paid team, signed ad hoc like HelperApp.
+    # SandboxProbeOpen is the same app without the sandbox; save a report
+    # from one and compare it in the other.
+    type: application
+    platform: macOS
+    sources:
+      - SandboxProbe/App
+      - path: ../Sources/HIPCore/Library
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: Albi
+        product: HIPCore
+    info:
+      path: SandboxProbe/Sandboxed/Info.plist
+      properties:
+        CFBundleDisplayName: Sandbox Probe
+        LSMinimumSystemVersion: "27.0"
+    entitlements:
+      path: SandboxProbe/Sandboxed/SandboxProbe.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        # The SOFA feeds for missing patches.
+        com.apple.security.network.client: true
+        # Saving and comparing reports, and extra check folders.
+        com.apple.security.files.user-selected.read-write: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(ALBI_BUNDLE_ID_PREFIX).sandboxprobe
+        PRODUCT_NAME: Sandbox Probe
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: $(ALBI_HELPER_SIGN_IDENTITY)
+        DEVELOPMENT_TEAM: $(ALBI_HELPER_TEAM)
+  SandboxProbeOpen:
+    type: application
+    platform: macOS
+    sources:
+      - SandboxProbe/App
+      - path: ../Sources/HIPCore/Library
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: Albi
+        product: HIPCore
+    info:
+      path: SandboxProbe/Open/Info.plist
+      properties:
+        CFBundleDisplayName: Sandbox Probe (no sandbox)
+        LSMinimumSystemVersion: "27.0"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(ALBI_BUNDLE_ID_PREFIX).sandboxprobe.open
+        PRODUCT_NAME: Sandbox Probe Open
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: $(ALBI_HELPER_SIGN_IDENTITY)
+        DEVELOPMENT_TEAM: $(ALBI_HELPER_TEAM)
