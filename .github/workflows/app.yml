@@ -1,8 +1,8 @@
 name: app
 
 # Unsigned Xcode builds of both apps: ExtensionApp with its system extension
-# (which embeds hipreport), and HelperApp with albi-helper. Signing,
-# installing and approving happen on a real Mac. AlbiAppTests and
+# (which embeds hipreport), HelperApp with albi-helper, and the two
+# sandbox probes. Signing, installing and approving happen on a real Mac. AlbiAppTests and
 # HelperBackendTests run in client.yml.
 on:
   push:
@@ -61,6 +61,21 @@ jobs:
           # The tail can miss errors from targets that finished earlier.
           echo "== errors and warnings"
           grep -E ': (error|warning): ' build.log | sort -u || true
+          exit $status
+      - name: Build the sandbox probes (unsigned)
+        if: ${{ !cancelled() }}
+        working-directory: Apps
+        run: |
+          status=0
+          for scheme in SandboxProbe SandboxProbeOpen; do
+            xcodebuild -project Albi.xcodeproj -scheme $scheme -configuration Debug \
+              -destination 'generic/platform=macOS' \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= MACOSX_DEPLOYMENT_TARGET="$(xcrun --sdk macosx --show-sdk-version)" \
+              build > build.log 2>&1 || status=$?
+            tail -40 build.log
+            echo "== $scheme errors and warnings"
+            grep -E ': (error|warning): ' build.log | sort -u || true
+          done
           exit $status
       # A misfiled AppIcon.icon builds fine and ships no icon, so look for
       # it in each app's compiled asset catalog.
